@@ -23,6 +23,11 @@ export interface SupportedVideoCodecs {
   h265: boolean;
   av1: boolean;
   vp9: boolean;
+  i444?: {
+    h264: boolean;
+    av1: boolean;
+    vp9: boolean;
+  };
   modes?: Record<VideoCodecKind, DecoderAccelMode>;
 }
 
@@ -90,6 +95,27 @@ export async function probeSupportedVideoCodecs(): Promise<SupportedVideoCodecs>
   result.h265 = h265;
   result.av1 = av1;
   result.vp9 = vp9;
+  const probeAny = async (codec: string): Promise<boolean> => {
+    for (const hw of ['prefer-hardware', 'prefer-software'] as const) {
+      try {
+        const res = await VideoDecoder.isConfigSupported({
+          codec,
+          optimizeForLatency: true,
+          hardwareAcceleration: hw,
+        });
+        if (res.supported) return true;
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  };
+  const [i444Av1, i444H264, i444Vp9] = await Promise.all([
+    av1 ? probeAny('av01.1.08M.08') : Promise.resolve(false),
+    h264 ? probeAny('avc1.F40033') : Promise.resolve(false),
+    vp9 ? probeAny('vp09.01.41.08') : Promise.resolve(false),
+  ]);
+  result.i444 = { av1: i444Av1, h264: i444H264, vp9: i444Vp9 };
   rwcLog.info('decoder', 'Probed WebCodecs support', result);
   return result;
 }
@@ -527,13 +553,35 @@ export class WebCodecsRenderer {
 }
 
 /**
- * WebCodecs Opus audio decoder + WebAudio playback (with iOS/Safari gesture unlock).
+ * WebCodecs Opus audio decoder + jitter-buffered WebAudio playback with anti-pop
+ * fade-in/soft-clipping and iOS/Safari gesture unlock.
  */
 export class WebCodecsAudioPlayer {
   private decoder: AudioDecoder | null = null;
   private audioCtx: AudioContext | null = null;
   private nextPlayTime = 0;
   private muted = false;
+  private sampleRate = 48000;
+  private channels = 2;
+  private hadUnderrun = true;
+
+  configure(sampleRate: number, channels: number): void {
+    const nextRate = sampleRate >= 8000 && sampleRate <= 48000 ? sampleRate : 48000;
+    const nextCh = channels === 1 ? 1 : 2;
+    if (this.sampleRate === nextRate && this.channels === nextCh && this.decoder) {
+      return;
+    }
+    this.sampleRate = nextRate;
+    this.channels = nextCh;
+    if (this.decoder) {
+      try {
+        this.decoder.close();
+      } catch {}
+      this.decoder = null;
+      this.nextPlayTime = 0;
+      this.hadUnderrun = true;
+    }
+  }
 
   setMuted(muted: boolean): void {
     this.muted = muted;
@@ -569,7 +617,12 @@ export class WebCodecsAudioPlayer {
   }
 
   private init(): void {
-    this.close();
+    if (this.decoder && this.decoder.state !== 'closed') {
+      try {
+        this.decoder.close();
+      } catch {}
+    }
+    this.decoder = null;
     if (!this.audioCtx && typeof AudioContext !== 'undefined') {
       this.audioCtx = new AudioContext({ sampleRate: 48000 });
     }
@@ -577,36 +630,60 @@ export class WebCodecsAudioPlayer {
       output: (audioData: AudioData) => {
         try {
           if (this.muted || !this.audioCtx || this.audioCtx.state !== 'running') return;
-          const channels = Math.min(2, audioData.numberOfChannels || 2);
+          const channels = Math.min(2, audioData.numberOfChannels || this.channels);
           const frames = audioData.numberOfFrames;
-          const buffer = this.audioCtx.createBuffer(channels, frames, audioData.sampleRate || 48000);
+          const rate = audioData.sampleRate || this.sampleRate || 48000;
+          const buffer = this.audioCtx.createBuffer(channels, frames, rate);
+          const now = this.audioCtx.currentTime;
+          const underrun = this.nextPlayTime < now - 0.004;
+          const drifted = this.nextPlayTime - now > 0.24;
+          const fadeSamples = underrun || this.hadUnderrun ? Math.min(frames, Math.round(rate * 0.005)) : 0;
+
           for (let ch = 0; ch < channels; ch++) {
             const plane = new Float32Array(frames);
             audioData.copyTo(plane, { planeIndex: ch, format: 'f32-planar' });
+            // Soft-limit & apply 5 ms de-click fade-in after underrun so weak networks never pop.
+            for (let i = 0; i < frames; i++) {
+              let s = plane[i];
+              if (!Number.isFinite(s)) {
+                s = 0;
+              } else if (Math.abs(s) > 0.98) {
+                const excess = (Math.abs(s) - 0.98) / 0.02;
+                s = Math.sign(s) * (0.98 + 0.02 * Math.tanh(excess));
+              }
+              if (fadeSamples > 0 && i < fadeSamples) {
+                s *= (i + 1) / fadeSamples;
+              }
+              plane[i] = s;
+            }
             buffer.copyToChannel(plane, ch);
           }
+
           const src = this.audioCtx.createBufferSource();
           src.buffer = buffer;
           src.connect(this.audioCtx.destination);
-          const now = this.audioCtx.currentTime;
-          if (this.nextPlayTime < now || this.nextPlayTime - now > 0.25) {
-            this.nextPlayTime = now + 0.02;
+          if (underrun || drifted) {
+            // Re-anchor with 45 ms jitter cushion to absorb weak-network arrival jitter.
+            this.nextPlayTime = now + 0.045;
           }
           src.start(this.nextPlayTime);
           this.nextPlayTime += buffer.duration;
+          this.hadUnderrun = false;
         } catch {
           // ignore audio scheduling errors
         } finally {
           audioData.close();
         }
       },
-      error: () => {},
+      error: () => {
+        this.hadUnderrun = true;
+      },
     });
     try {
       decoder.configure({
         codec: 'opus',
-        sampleRate: 48000,
-        numberOfChannels: 2,
+        sampleRate: this.sampleRate,
+        numberOfChannels: this.channels,
       });
       this.decoder = decoder;
     } catch {
@@ -626,5 +703,6 @@ export class WebCodecsAudioPlayer {
       this.audioCtx = null;
     }
     this.nextPlayTime = 0;
+    this.hadUnderrun = true;
   }
 }

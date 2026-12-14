@@ -2,20 +2,24 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeftRight,
+  Ban,
   Clipboard,
   Crosshair,
   Fingerprint,
+  FolderOpen,
   Hand,
   Keyboard,
   Maximize2,
   Minimize2,
   Monitor,
   MousePointer2,
+  Palette,
   Power,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
+  TerminalSquare,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -46,12 +50,46 @@ import {
 } from '@/services/preferences';
 import { mapBrowserKeyEvent } from '@/protocol/keymap';
 import {
+  type AudioQualityStatus,
   type AuthPromptState,
   type DisplaySummary,
   type PolicyReplyInfo,
+  type RemoteCursorShape,
   RustDeskWebSession,
+  legacyBitratePercentForKbps,
 } from '@/protocol/session';
 import { KvmClipboardDialog } from './KvmClipboardDialog';
+import { FloatingTerminalManager } from './FloatingTerminalManager';
+import { FileTransferPanel } from './FileTransferPanel';
+
+const AUDIO_TIERS = [
+  { key: 'follow', label: '跟随被控端', detail: '按被控端设定基线运行，不额外请求提升' },
+  { key: 'legacy', label: 'RustDesk 传统', detail: '24/48 kHz · 线性插值 · Opus LowDelay · ~64 kbps · 10 ms' },
+  { key: 'opus-low', label: 'Opus 低', detail: '48 kHz · Sinc · Opus LowDelay + FEC · 96 kbps · 20 ms' },
+  { key: 'opus-medium', label: 'Opus 中', detail: '48 kHz · Sinc · Opus Audio + FEC · 192 kbps · 20 ms' },
+  { key: 'opus-high', label: 'Opus 高', detail: '48 kHz · Sinc · Opus Audio (C10) + FEC · 384 kbps · 20 ms' },
+  { key: 'opus-max', label: 'Opus 极高', detail: '48 kHz · Sinc · Opus Audio (C10) + FEC · 510 kbps · 20 ms' },
+] as const;
+
+function formatAudioStatusLine(st: AudioQualityStatus | null): string {
+  if (!st) return '';
+  const eff = AUDIO_TIERS.find((x) => x.key === st.effective_tier)?.label || st.effective_tier;
+  const inHz = st.input_sample_rate || 0;
+  const outHz = st.encode_sample_rate || 48000;
+  const fmtKhz = (hz: number) => (hz % 1000 === 0 ? `${hz / 1000} kHz` : `${(hz / 1000).toFixed(1)} kHz`);
+  const ratePart =
+    st.running && inHz > 0
+      ? inHz === outHz
+        ? `${fmtKhz(outHz)} 直通`
+        : `${fmtKhz(inHz)}→${fmtKhz(outHz)} ${st.resampler === 'linear' ? '线性' : 'Sinc'}`
+      : `${fmtKhz(outHz)} · ${st.resampler === 'linear' ? '线性' : 'Sinc'}`;
+  const note = st.upgraded_by_host
+    ? '（被控端档位更高，只升不降）'
+    : st.upgraded_by_controller
+      ? '（已由本端提升）'
+      : '';
+  return `当前生效：${eff} · ${ratePart} · ${st.bitrate_kbps || 192} kbps${note}`;
+}
 
 interface RemoteSessionViewProps {
   t: Record<I18nKey, string>;
@@ -114,8 +152,27 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [peerSupportsMultiTouch, setPeerSupportsMultiTouch] = useState(false);
   const [peerSupportsPen, setPeerSupportsPen] = useState(false);
+  const [peerSupportsCustomPolicy, setPeerSupportsCustomPolicy] = useState(false);
+  const [peerSupportsAudioQuality, setPeerSupportsAudioQuality] = useState(false);
+  const [peerSupportsTerminal, setPeerSupportsTerminal] = useState(false);
+  const [peerSupportsI444, setPeerSupportsI444] = useState(false);
   const [keyboardAllowed, setKeyboardAllowed] = useState(true);
   const [remoteCursor, setRemoteCursor] = useState<string>('default');
+  const [remoteCursorShape, setRemoteCursorShape] = useState<RemoteCursorShape | null>(null);
+  const [remoteCursorPos, setRemoteCursorPos] = useState<{ x: number; y: number } | null>(null);
+  const [showRemoteCursor, setShowRemoteCursor] = useState(true);
+  const [blockInput, setBlockInput] = useState(false);
+  const [chroma444, setChroma444] = useState(false);
+  const [audioTier, setAudioTier] = useState<string>(
+    () => window.localStorage.getItem(`rwc_audio_tier_${target.id}`) || 'follow',
+  );
+  const [audioQualityStatus, setAudioQualityStatus] = useState<AudioQualityStatus | null>(null);
+  const [showFiles, setShowFiles] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalSpawnNonce, setTerminalSpawnNonce] = useState(0);
+  const [sessionPassword, setSessionPassword] = useState<string>(
+    () => target.password || getSavedPassword(target.id) || '',
+  );
   const [pointerLocked, setPointerLocked] = useState(false);
   const [touchNotice, setTouchNotice] = useState<string | null>(null);
 
@@ -270,6 +327,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         },
         onPeerInfo: (info) => {
           if (pendingPasswordRef.current) {
+            setSessionPassword(pendingPasswordRef.current);
             if (rememberPassword) {
               savePeerPassword(target.id, pendingPasswordRef.current);
             }
@@ -284,6 +342,13 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           setCurrentDisplay(info.currentDisplay);
           setPeerSupportsMultiTouch(info.supportsMultiTouch);
           setPeerSupportsPen(info.supportsPen);
+          setPeerSupportsCustomPolicy(info.supportsCustomVideoPolicy);
+          setPeerSupportsAudioQuality(info.supportsAudioQuality);
+          setPeerSupportsTerminal(info.supportsTerminal);
+          setPeerSupportsI444(info.supportsI444);
+          if (info.audioQualityStatus) {
+            setAudioQualityStatus(info.audioQualityStatus);
+          }
           if (!info.supportsMultiTouch) {
             setTouchMode((prev) => {
               if (prev === 'native') {
@@ -335,6 +400,18 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         },
         onCursorChange: (cssCursor) => {
           setRemoteCursor(cssCursor);
+        },
+        onCursorShape: (shape) => {
+          setRemoteCursorShape(shape);
+        },
+        onCursorPosition: (x, y) => {
+          setRemoteCursorPos({ x, y });
+        },
+        onAudioQualityStatus: (status) => {
+          setAudioQualityStatus(status);
+        },
+        onBlockInputChanged: (blocked) => {
+          setBlockInput(blocked);
         },
         onError: (msg) => {
           setErrorText(msg);
@@ -893,12 +970,14 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         <button
           type="button"
           className="icon-btn"
-          title={muted ? 'Unmute' : 'Mute'}
+          title={muted ? '取消静音' : '静音（主控+暂停音频流）'}
           onClick={() => {
             sessionRef.current?.unlockAudio();
             setMuted((m) => {
-              sessionRef.current?.setAudioMuted(!m);
-              return !m;
+              const next = !m;
+              sessionRef.current?.setAudioMuted(next);
+              sessionRef.current?.setHostAudioDisabled(next);
+              return next;
             });
           }}
         >
@@ -907,8 +986,59 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
         <button
           type="button"
+          className={`icon-btn ${blockInput ? 'is-active' : ''}`}
+          style={
+            blockInput
+              ? { background: 'rgba(242, 139, 130, 0.25)', color: '#f28b82' }
+              : undefined
+          }
+          title={blockInput ? '恢复被控端本地输入' : '阻止被控端本地输入'}
+          onClick={() => {
+            const next = !blockInput;
+            setBlockInput(next);
+            sessionRef.current?.setBlockInput(next);
+          }}
+        >
+          <Ban size={15} />
+        </button>
+
+        <button
+          type="button"
+          className={`icon-btn ${showFiles ? 'is-active' : ''}`}
+          style={
+            showFiles
+              ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+              : undefined
+          }
+          title="文件传输"
+          onClick={() => setShowFiles((v) => !v)}
+        >
+          <FolderOpen size={15} />
+        </button>
+
+        {peerSupportsTerminal && (
+          <button
+            type="button"
+            className={`icon-btn ${terminalOpen ? 'is-active' : ''}`}
+            style={
+              terminalOpen
+                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                : undefined
+            }
+            title="Web 终端（多窗口，不改地址栏 Hash）"
+            onClick={() => {
+              setTerminalOpen(true);
+              setTerminalSpawnNonce((n) => n + 1);
+            }}
+          >
+            <TerminalSquare size={15} />
+          </button>
+        )}
+
+        <button
+          type="button"
           className="icon-btn"
-          title="Codec / Quality / Scale"
+          title="Codec / Quality / Audio / Scale"
           onClick={() => setShowMenu((v) => !v)}
         >
           <SlidersHorizontal size={16} />
@@ -958,7 +1088,15 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       {showMenu && (
         <div
           className="remote-hud"
-          style={{ top: 70, left: '50%', right: 'auto', transform: 'translateX(-50%)', width: 290 }}
+          style={{
+            top: 70,
+            left: '50%',
+            right: 'auto',
+            transform: 'translateX(-50%)',
+            width: 320,
+            maxHeight: 'calc(100vh - 96px)',
+            overflowY: 'auto',
+          }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -976,6 +1114,22 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   {c === 'auto' ? t.codecAuto : c.toUpperCase()}
                 </button>
               ))}
+              {peerSupportsI444 && (
+                <button
+                  type="button"
+                  className={`gem-chip ${chroma444 ? 'is-active' : ''}`}
+                  style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                  title="请求 4:4:4 真彩编码"
+                  onClick={() => {
+                    const next = !chroma444;
+                    setChroma444(next);
+                    sessionRef.current?.setChroma444(next);
+                  }}
+                >
+                  <Palette size={12} />
+                  <span>4:4:4</span>
+                </button>
+              )}
             </div>
 
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -1026,10 +1180,18 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                    }}
+                  >
                     <span style={{ color: 'var(--md-text-2)' }}>{t.minFps}</span>
                     <input
                       type="number"
+                      disabled={!peerSupportsCustomPolicy}
                       min={5}
                       max={customPolicy.unlockHighFps ? 240 : 120}
                       value={customPolicy.minFps}
@@ -1096,7 +1258,20 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ color: 'var(--md-text-2)' }}>{t.targetBitrate}</span>
+                    <span style={{ color: 'var(--md-text-2)', display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                      <span>{t.targetBitrate}</span>
+                      {!peerSupportsCustomPolicy && (
+                        <span style={{ fontSize: 10.5, opacity: 0.78 }}>
+                          [传统客户端{' '}
+                          {legacyBitratePercentForKbps(
+                            customPolicy.targetBitrateKbps,
+                            activeDisplay?.width || 1920,
+                            activeDisplay?.height || 1080,
+                          )}
+                          % 码率]
+                        </span>
+                      )}
+                    </span>
                     <input
                       type="number"
                       min={MIN_CUSTOM_BITRATE_KBPS}
@@ -1126,10 +1301,18 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       }}
                     />
                   </label>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                    }}
+                  >
                     <span style={{ color: 'var(--md-text-2)' }}>{t.referenceBitrate}</span>
                     <input
                       type="number"
+                      disabled={!peerSupportsCustomPolicy}
                       min={200}
                       max={customPolicy.targetBitrateKbps}
                       step={500}
@@ -1158,9 +1341,18 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      cursor: peerSupportsCustomPolicy ? 'pointer' : 'not-allowed',
+                      opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                    }}
+                  >
                     <input
                       type="checkbox"
+                      disabled={!peerSupportsCustomPolicy}
                       checked={customPolicy.followTargetBitrate}
                       onChange={(e) => {
                         const follow = e.target.checked;
@@ -1221,7 +1413,59 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </div>
             )}
 
-            <div style={{ display: 'flex', gap: 6 }}>
+            {/* Audio quality tier selector (upgrade-only negotiation) */}
+            {peerSupportsAudioQuality && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                  padding: '8px 10px',
+                  borderRadius: 12,
+                  background: 'rgba(255,255,255,0.04)',
+                  border: '1px solid rgba(255,255,255,0.08)',
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ color: 'var(--md-text-2)' }}>音频质量</span>
+                  <select
+                    value={audioTier}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setAudioTier(next);
+                      try {
+                        window.localStorage.setItem(`rwc_audio_tier_${target.id}`, next);
+                      } catch {}
+                      sessionRef.current?.setAudioQuality(next);
+                    }}
+                    style={{
+                      height: 26,
+                      padding: '0 8px',
+                      borderRadius: 8,
+                      border: '1px solid var(--md-card-outline)',
+                      background: 'var(--md-surface-container-high)',
+                      color: 'inherit',
+                      fontSize: 12,
+                      maxWidth: 195,
+                    }}
+                  >
+                    {AUDIO_TIERS.map((tier) => (
+                      <option key={tier.key} value={tier.key}>
+                        {tier.label} — {tier.detail}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {audioQualityStatus && (
+                  <div style={{ fontSize: 11, color: 'var(--md-text-2)' }}>
+                    {formatAudioStatusLine(audioQualityStatus)}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className={`gem-chip ${scaleMode === 'fit' ? 'is-active' : ''}`}
@@ -1240,12 +1484,26 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </button>
               <button
                 type="button"
+                className={`gem-chip ${showRemoteCursor ? 'is-active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                title="显示远程光标（相对鼠标模式下叠加渲染）"
+                onClick={() => {
+                  const next = !showRemoteCursor;
+                  setShowRemoteCursor(next);
+                  sessionRef.current?.setShowRemoteCursor(next);
+                }}
+              >
+                <MousePointer2 size={12} />
+                <span>远程光标</span>
+              </button>
+              <button
+                type="button"
                 className="gem-chip"
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                 onClick={() => sessionRef.current?.sendCtrlAltDel()}
               >
                 <ShieldAlert size={12} />
-                <span>CAD</span>
+                <span>Ctrl+Alt+Del</span>
               </button>
             </div>
           </div>
@@ -1502,6 +1760,77 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           onClose={() => setShowClipboard(false)}
         />
       )}
+
+      {/* Remote cursor overlay for Relative Mouse (Pointer Lock) mode so cursor stays visible */}
+      {connected &&
+        pointerLocked &&
+        showRemoteCursor &&
+        remoteCursorPos &&
+        canvasRef.current &&
+        (() => {
+          const rect = canvasRef.current!.getBoundingClientRect();
+          const dispX = activeDisplay?.x || 0;
+          const dispY = activeDisplay?.y || 0;
+          const relX = (remoteCursorPos.x - dispX) / Math.max(1, logicalW);
+          const relY = (remoteCursorPos.y - dispY) / Math.max(1, logicalH);
+          if (relX < -0.05 || relX > 1.05 || relY < -0.05 || relY > 1.05) return null;
+          const px = rect.left + relX * rect.width;
+          const py = rect.top + relY * rect.height;
+          if (remoteCursorShape) {
+            return (
+              <img
+                src={remoteCursorShape.dataUrl}
+                alt=""
+                style={{
+                  position: 'fixed',
+                  left: Math.round(px - remoteCursorShape.hotx),
+                  top: Math.round(py - remoteCursorShape.hoty),
+                  width: remoteCursorShape.width,
+                  height: remoteCursorShape.height,
+                  pointerEvents: 'none',
+                  zIndex: 410,
+                }}
+              />
+            );
+          }
+          return (
+            <div
+              style={{
+                position: 'fixed',
+                left: Math.round(px - 6),
+                top: Math.round(py - 6),
+                width: 12,
+                height: 12,
+                borderRadius: '50%',
+                border: '2px solid #fff',
+                boxShadow: '0 0 4px rgba(0,0,0,0.8)',
+                pointerEvents: 'none',
+                zIndex: 410,
+              }}
+            />
+          );
+        })()}
+
+      <FileTransferPanel
+        open={showFiles}
+        target={target}
+        serverConfig={serverConfig}
+        authToken={authToken}
+        clientDisplayName={clientDisplayName}
+        password={sessionPassword}
+        onClose={() => setShowFiles(false)}
+      />
+
+      <FloatingTerminalManager
+        open={terminalOpen}
+        spawnNonce={terminalSpawnNonce}
+        target={target}
+        serverConfig={serverConfig}
+        authToken={authToken}
+        clientDisplayName={clientDisplayName}
+        password={sessionPassword}
+        onAllClosed={() => setTerminalOpen(false)}
+      />
     </div>
   );
 };

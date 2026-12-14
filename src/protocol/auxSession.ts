@@ -1,0 +1,642 @@
+import { decompress as zstdDecompress } from 'fzstd';
+import type { ConnectTarget, ServerConfig } from '@/types';
+import { buildWsUrl } from '@/services/config';
+import { rwcLog } from '@/services/logger';
+import {
+  decodeIdPk,
+  decodeMessage,
+  decodeRendezvous,
+  encodeMessage,
+  encodeRendezvous,
+} from './codec';
+import {
+  computeRustDeskPasswordHash,
+  createSessionKeyHandshake,
+  openSignedBytes,
+  SodiumEncryptor,
+} from './crypto';
+import { BrowserWebRtcTransport } from './webrtcTransport';
+
+export type AuxSessionMode = 'terminal' | 'file';
+
+export interface RemoteFileEntry {
+  entryType: number; // 1=Dir, 2=DirLink, 3=DirDrive, 4=File, 5=FileLink
+  name: string;
+  isHidden: boolean;
+  size: number;
+  modifiedTime: number;
+}
+
+export interface AuxSessionCallbacks {
+  onStatus?: (status: string) => void;
+  onAuthenticated?: () => void;
+  onError?: (err: string) => void;
+  onClosed?: (reason: string) => void;
+  // Terminal events
+  onTerminalOpened?: (terminalId: number, success: boolean, message: string, pid: number) => void;
+  onTerminalData?: (terminalId: number, data: Uint8Array) => void;
+  onTerminalClosed?: (terminalId: number, exitCode: number) => void;
+  onTerminalError?: (terminalId: number, message: string) => void;
+  // File events
+  onFileDir?: (id: number, path: string, entries: RemoteFileEntry[]) => void;
+  onFileDigest?: (id: number, fileNum: number, fileSize: number, isUpload: boolean, isIdentical: boolean) => void;
+  onFileBlock?: (id: number, fileNum: number, data: Uint8Array, blkId: number) => void;
+  onFileDone?: (id: number, fileNum: number) => void;
+  onFileError?: (id: number, error: string, fileNum: number) => void;
+}
+
+const WEBRTC_RACE_TIMEOUT_MS = 4000;
+
+/**
+ * Companion RustDesk session for multiplexed multi-PTY Terminal (`LoginRequest.terminal`)
+ * or File Transfer (`LoginRequest.file_transfer`). Shares the exact same signaling,
+ * WebRTC/WSS transport, and Sodium E2E encryption as the primary desktop session.
+ */
+export class RustDeskAuxSession {
+  private sigWs: WebSocket | null = null;
+  private relayWs: WebSocket | null = null;
+  private webrtc: BrowserWebRtcTransport | null = null;
+  private activeTransport: 'none' | 'webrtc' | 'ws' = 'none';
+  private encryptor: SodiumEncryptor | null = null;
+  private fallbackTimer: number | null = null;
+  private relayHost = '';
+  private relayUuid = '';
+  private webrtcSessionKey = '';
+  private authenticated = false;
+  private closed = false;
+  private mediaRxQueue: Promise<void> = Promise.resolve();
+  private pendingMessages: Record<string, any>[] = [];
+
+  constructor(
+    private readonly mode: AuxSessionMode,
+    private readonly target: ConnectTarget,
+    private readonly serverConfig: ServerConfig,
+    private readonly authToken: string,
+    private readonly clientDisplayName: string,
+    private readonly password: string,
+    private readonly callbacks: AuxSessionCallbacks,
+  ) {}
+
+  async start(): Promise<void> {
+    rwcLog.info(this.mode, `Starting ${this.mode} aux session to ${this.target.id}`);
+    this.callbacks.onStatus?.('正在建立连接...');
+    const sigUrl = buildWsUrl(this.serverConfig.idServer, 'id', this.serverConfig);
+    const ws = new WebSocket(sigUrl);
+    ws.binaryType = 'arraybuffer';
+    this.sigWs = ws;
+
+    ws.onopen = () => {
+      if (this.closed) return;
+      void this.sendPunchHoleRequest();
+    };
+    ws.onmessage = (ev) => {
+      if (this.closed) return;
+      const bytes = new Uint8Array(ev.data as ArrayBuffer);
+      void this.handleSignalingMessage(bytes);
+    };
+    ws.onerror = () => {
+      if (!this.closed && this.activeTransport === 'none') {
+        this.fail('信令连接失败');
+      }
+    };
+    ws.onclose = () => {
+      if (!this.closed && this.activeTransport === 'none') {
+        this.fail('信令连接已断开');
+      }
+    };
+  }
+
+  private async sendPunchHoleRequest(): Promise<void> {
+    let webrtcOffer = '';
+    const tryWebRtc = this.target.transport !== 'ws' && typeof RTCPeerConnection !== 'undefined';
+
+    if (tryWebRtc) {
+      const rtc = new BrowserWebRtcTransport({
+        onOpen: () => {
+          if (this.closed || this.activeTransport !== 'none') return;
+          this.clearFallbackTimer();
+          this.activeTransport = 'webrtc';
+          rwcLog.info(this.mode, `${this.mode} aux transport selected: webrtc-p2p`);
+        },
+        onLocalIceCandidate: (candidate, sessionKey) => {
+          const sk = sessionKey || this.webrtcSessionKey;
+          if (this.closed || !sk || !this.sigWs || this.sigWs.readyState !== WebSocket.OPEN) {
+            return;
+          }
+          const msg = encodeRendezvous({
+            webrtc_ice_candidate: {
+              session_key: sk,
+              candidate,
+              from_peer: this.target.id,
+            },
+          });
+          this.sigWs.send(msg);
+        },
+        onMessage: (bytes) => {
+          if (this.closed || this.activeTransport !== 'webrtc') return;
+          this.enqueueMediaBytes(bytes);
+        },
+        onClose: (reason) => {
+          if (this.closed) return;
+          if (this.activeTransport === 'webrtc') {
+            this.close(reason);
+          } else if (this.relayHost && this.relayUuid) {
+            this.triggerWssRelayFallback();
+          }
+        },
+      });
+      this.webrtc = rtc;
+      try {
+        const res = await rtc.createOfferEndpoint();
+        webrtcOffer = res.endpoint;
+        this.webrtcSessionKey = res.sessionKey;
+      } catch {
+        rtc.close();
+        this.webrtc = null;
+      }
+    }
+
+    if (!this.sigWs || this.sigWs.readyState !== WebSocket.OPEN) return;
+    const req = encodeRendezvous({
+      punch_hole_request: {
+        id: this.target.id,
+        nat_type: 1,
+        licence_key: this.serverConfig.key || '',
+        conn_type: this.mode === 'terminal' ? 4 : 1, // 1=FILE_TRANSFER, 4=TERMINAL
+        token: this.authToken || '',
+        version: '1.5.5',
+        webrtc_offer: webrtcOffer,
+      },
+    });
+    this.sigWs.send(req);
+  }
+
+  private async handleSignalingMessage(bytes: Uint8Array): Promise<void> {
+    let msg: Record<string, any>;
+    try {
+      msg = decodeRendezvous(bytes);
+    } catch {
+      return;
+    }
+    if (msg.punch_hole_response) {
+      const resp = msg.punch_hole_response;
+      if (resp.failure) {
+        this.fail(`节点不可达 (failure=${resp.failure})`);
+        return;
+      }
+      if (resp.relay_server) {
+        this.relayHost = String(resp.relay_server);
+        this.requestWssRelay(this.relayHost);
+      }
+      return;
+    }
+    if (msg.relay_response) {
+      const rr = msg.relay_response;
+      if (rr.refuse_reason) {
+        this.fail(`被控端拒绝: ${rr.refuse_reason}`);
+        return;
+      }
+      const relayServer = String(rr.relay_server || this.serverConfig.relayServer || this.serverConfig.idServer);
+      const uuid = String(rr.uuid || '');
+      if (relayServer) this.relayHost = relayServer;
+      if (uuid) this.relayUuid = uuid;
+
+      const answer = String(rr.webrtc_answer || '');
+      if (answer && this.webrtc && this.activeTransport === 'none') {
+        if (!this.webrtcSessionKey) this.webrtcSessionKey = uuid;
+        try {
+          const ok = await this.webrtc.applyAnswerEndpoint(answer);
+          if (ok) {
+            this.scheduleWssFallback();
+          } else {
+            this.triggerWssRelayFallback();
+          }
+        } catch {
+          this.triggerWssRelayFallback();
+        }
+      } else if (this.relayHost && this.relayUuid && this.activeTransport === 'none') {
+        this.connectWssRelay(this.relayHost, this.relayUuid);
+      }
+      return;
+    }
+    if (msg.webrtc_ice_candidate && this.webrtc) {
+      const cand = String(msg.webrtc_ice_candidate.candidate || '');
+      if (cand) await this.webrtc.addRemoteIceCandidate(cand);
+    }
+  }
+
+  private scheduleWssFallback(): void {
+    this.clearFallbackTimer();
+    this.fallbackTimer = window.setTimeout(() => {
+      if (!this.closed && this.activeTransport === 'none') {
+        this.triggerWssRelayFallback();
+      }
+    }, WEBRTC_RACE_TIMEOUT_MS);
+  }
+
+  private clearFallbackTimer(): void {
+    if (this.fallbackTimer !== null) {
+      window.clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
+  private triggerWssRelayFallback(): void {
+    this.clearFallbackTimer();
+    this.webrtc?.close();
+    this.webrtc = null;
+    if (this.relayHost && this.relayUuid) {
+      this.requestWssRelay(this.relayHost, this.relayUuid);
+      this.connectWssRelay(this.relayHost, this.relayUuid);
+    }
+  }
+
+  private requestWssRelay(relayServer: string, uuid = ''): void {
+    if (!this.sigWs || this.sigWs.readyState !== WebSocket.OPEN) return;
+    const req = encodeRendezvous({
+      request_relay: {
+        id: this.target.id,
+        uuid,
+        relay_server: relayServer,
+        secure: true,
+        licence_key: this.serverConfig.key || '',
+        conn_type: this.mode === 'terminal' ? 4 : 1,
+        token: this.authToken || '',
+      },
+    });
+    this.sigWs.send(req);
+  }
+
+  private connectWssRelay(relayServer: string, uuid: string): void {
+    if (this.closed || this.relayWs) return;
+    const wsUrl = buildWsUrl(relayServer, 'relay', this.serverConfig);
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    this.relayWs = ws;
+    ws.onopen = () => {
+      if (this.closed) return;
+      this.activeTransport = 'ws';
+      ws.send(
+        encodeRendezvous({
+          request_relay: {
+            id: this.target.id,
+            uuid,
+            relay_server: relayServer,
+            secure: true,
+            licence_key: this.serverConfig.key || '',
+            conn_type: this.mode === 'terminal' ? 4 : 1,
+            token: this.authToken || '',
+          },
+        }),
+      );
+    };
+    ws.onmessage = (ev) => {
+      if (this.closed || this.activeTransport !== 'ws') return;
+      this.enqueueMediaBytes(new Uint8Array(ev.data as ArrayBuffer));
+    };
+    ws.onerror = () => {
+      if (!this.closed && this.activeTransport === 'ws') this.fail('中继通道错误');
+    };
+    ws.onclose = () => {
+      if (!this.closed && this.activeTransport === 'ws') this.close('连接已断开');
+    };
+  }
+
+  private enqueueMediaBytes(raw: Uint8Array): void {
+    this.mediaRxQueue = this.mediaRxQueue
+      .then(() => this.handleMediaBytes(raw))
+      .catch((err) => {
+        rwcLog.error(this.mode, 'Unhandled aux rx error', err);
+      });
+  }
+
+  private async handleMediaBytes(raw: Uint8Array): Promise<void> {
+    if (this.closed || raw.length <= 1) return;
+    let payload = raw;
+    if (this.activeTransport === 'ws' && this.encryptor) {
+      try {
+        payload = this.encryptor.decrypt(raw);
+      } catch {
+        this.fail('端到端加密解密失败');
+        return;
+      }
+    }
+    let msg: Record<string, any>;
+    try {
+      msg = decodeMessage(payload);
+    } catch {
+      return;
+    }
+
+    if (msg.signed_id?.id instanceof Uint8Array) {
+      const opened = await openSignedBytes(msg.signed_id.id, this.serverConfig.key);
+      const idPk = decodeIdPk(opened);
+      if (this.activeTransport === 'ws' && idPk.pk.length > 0) {
+        const { asymmetricValue, symmetricValue, encryptor } = await createSessionKeyHandshake(idPk.pk);
+        this.relayWs?.send(
+          encodeMessage({
+            public_key: {
+              asymmetric_value: asymmetricValue,
+              symmetric_value: symmetricValue,
+            },
+          }),
+        );
+        this.encryptor = encryptor;
+      } else if (this.activeTransport === 'webrtc') {
+        this.sendRaw({
+          public_key: {
+            asymmetric_value: new Uint8Array(0),
+            symmetric_value: new Uint8Array(0),
+          },
+        });
+      }
+      return;
+    }
+
+    if (msg.hash) {
+      const salt = String(msg.hash.salt || '');
+      const challenge = String(msg.hash.challenge || '');
+      const pwdBytes = this.password
+        ? await computeRustDeskPasswordHash(this.password, salt, challenge)
+        : new Uint8Array(0);
+      const lr: Record<string, any> = {
+        username: this.target.id,
+        password: pwdBytes,
+        my_id: 'webclient2',
+        my_name: this.clientDisplayName,
+        my_platform: 'Web',
+        version: '1.5.5',
+      };
+      if (this.mode === 'terminal') {
+        lr.terminal = { service_id: '' };
+      } else {
+        lr.file_transfer = { dir: '' };
+      }
+      this.sendRaw({ login_request: lr });
+      return;
+    }
+
+    if (msg.login_response) {
+      const lr = msg.login_response;
+      if (lr.error) {
+        this.fail(String(lr.error));
+        return;
+      }
+      if (lr.peer_info) {
+        this.authenticated = true;
+        this.callbacks.onStatus?.('已连接');
+        this.callbacks.onAuthenticated?.();
+        const queued = this.pendingMessages.splice(0);
+        for (const q of queued) {
+          this.sendRaw(q);
+        }
+      }
+      return;
+    }
+
+    if (msg.misc?.close_reason) {
+      this.close(String(msg.misc.close_reason));
+      return;
+    }
+
+    if (msg.terminal_response) {
+      const tr = msg.terminal_response;
+      if (tr.opened) {
+        this.callbacks.onTerminalOpened?.(
+          Number(tr.opened.terminal_id || 0),
+          Boolean(tr.opened.success),
+          String(tr.opened.message || ''),
+          Number(tr.opened.pid || 0),
+        );
+      } else if (tr.data && tr.data.data instanceof Uint8Array) {
+        let bytes = tr.data.data as Uint8Array;
+        if (tr.data.compressed) {
+          try {
+            bytes = zstdDecompress(bytes);
+          } catch {
+            // fallback raw
+          }
+        }
+        this.callbacks.onTerminalData?.(Number(tr.data.terminal_id || 0), bytes);
+      } else if (tr.closed) {
+        this.callbacks.onTerminalClosed?.(
+          Number(tr.closed.terminal_id || 0),
+          Number(tr.closed.exit_code || 0),
+        );
+      } else if (tr.error) {
+        this.callbacks.onTerminalError?.(
+          Number(tr.error.terminal_id || 0),
+          String(tr.error.message || 'Terminal error'),
+        );
+      }
+      return;
+    }
+
+    if (msg.file_response) {
+      const fr = msg.file_response;
+      if (fr.dir) {
+        const entries: RemoteFileEntry[] = Array.isArray(fr.dir.entries)
+          ? fr.dir.entries.map((e: any) => ({
+              entryType: Number(e.entry_type || 0),
+              name: String(e.name || ''),
+              isHidden: Boolean(e.is_hidden),
+              size: Number(e.size || 0),
+              modifiedTime: Number(e.modified_time || 0),
+            }))
+          : [];
+        this.callbacks.onFileDir?.(Number(fr.dir.id || 0), String(fr.dir.path || ''), entries);
+      } else if (fr.digest) {
+        this.callbacks.onFileDigest?.(
+          Number(fr.digest.id || 0),
+          Number(fr.digest.file_num || 0),
+          Number(fr.digest.file_size || 0),
+          Boolean(fr.digest.is_upload),
+          Boolean(fr.digest.is_identical),
+        );
+      } else if (fr.block && fr.block.data instanceof Uint8Array) {
+        let bytes = fr.block.data as Uint8Array;
+        if (fr.block.compressed) {
+          try {
+            bytes = zstdDecompress(bytes);
+          } catch {
+            // fallback raw
+          }
+        }
+        this.callbacks.onFileBlock?.(
+          Number(fr.block.id || 0),
+          Number(fr.block.file_num || 0),
+          bytes,
+          Number(fr.block.blk_id || 0),
+        );
+      } else if (fr.done) {
+        this.callbacks.onFileDone?.(Number(fr.done.id || 0), Number(fr.done.file_num || 0));
+      } else if (fr.error) {
+        this.callbacks.onFileError?.(
+          Number(fr.error.id || 0),
+          String(fr.error.error || 'File error'),
+          Number(fr.error.file_num || 0),
+        );
+      }
+    }
+  }
+
+  private sendRaw(payload: Record<string, any>): void {
+    if (this.closed) return;
+    const encoded = encodeMessage(payload);
+    if (this.activeTransport === 'webrtc' && this.webrtc) {
+      this.webrtc.send(encoded);
+    } else if (this.activeTransport === 'ws' && this.relayWs && this.relayWs.readyState === WebSocket.OPEN) {
+      const out = this.encryptor ? this.encryptor.encrypt(encoded) : encoded;
+      this.relayWs.send(out);
+    }
+  }
+
+  private sendAuthed(payload: Record<string, any>): void {
+    if (this.closed) return;
+    if (!this.authenticated) {
+      this.pendingMessages.push(payload);
+      return;
+    }
+    this.sendRaw(payload);
+  }
+
+  // ---- Terminal API ----
+  openTerminal(terminalId: number, rows: number, cols: number): void {
+    this.sendAuthed({
+      terminal_action: {
+        open: { terminal_id: terminalId, rows: Math.max(8, rows), cols: Math.max(20, cols) },
+      },
+    });
+  }
+
+  sendTerminalData(terminalId: number, data: Uint8Array): void {
+    this.sendAuthed({
+      terminal_action: {
+        data: { terminal_id: terminalId, data, compressed: false },
+      },
+    });
+  }
+
+  resizeTerminal(terminalId: number, rows: number, cols: number): void {
+    this.sendAuthed({
+      terminal_action: {
+        resize: { terminal_id: terminalId, rows: Math.max(8, rows), cols: Math.max(20, cols) },
+      },
+    });
+  }
+
+  closeTerminal(terminalId: number): void {
+    this.sendAuthed({
+      terminal_action: {
+        close: { terminal_id: terminalId },
+      },
+    });
+  }
+
+  // ---- File Transfer API ----
+  readDir(path: string, includeHidden = true): void {
+    this.sendAuthed({
+      file_action: {
+        read_dir: { path, include_hidden: includeHidden },
+      },
+    });
+  }
+
+  createDir(id: number, path: string): void {
+    this.sendAuthed({
+      file_action: {
+        create: { id, path },
+      },
+    });
+  }
+
+  removeFile(id: number, path: string, isDir: boolean): void {
+    if (isDir) {
+      this.sendAuthed({
+        file_action: {
+          remove_dir: { id, path, recursive: true },
+        },
+      });
+    } else {
+      this.sendAuthed({
+        file_action: {
+          remove_file: { id, path, file_num: 0 },
+        },
+      });
+    }
+  }
+
+  requestDownload(id: number, path: string): void {
+    this.sendAuthed({
+      file_action: {
+        send: { id, path, include_hidden: true, file_num: 0, file_type: 0 },
+      },
+    });
+  }
+
+  confirmDownload(id: number, fileNum: number, offsetBlk = 0): void {
+    this.sendAuthed({
+      file_action: {
+        send_confirm: { id, file_num: fileNum, offset_blk: offsetBlk },
+      },
+    });
+  }
+
+  startUpload(id: number, remotePath: string, fileName: string, size: number, modifiedSec: number): void {
+    this.sendAuthed({
+      file_action: {
+        receive: {
+          id,
+          path: remotePath,
+          files: [
+            {
+              entry_type: 4, // FileType.File
+              name: fileName,
+              is_hidden: false,
+              size,
+              modified_time: modifiedSec,
+            },
+          ],
+          file_num: 0,
+          total_size: size,
+        },
+      },
+    });
+  }
+
+  sendFileBlock(id: number, fileNum: number, data: Uint8Array, blkId: number): void {
+    this.sendAuthed({
+      file_response: {
+        block: { id, file_num: fileNum, data, compressed: false, blk_id: blkId },
+      },
+    });
+  }
+
+  sendFileDone(id: number, fileNum: number): void {
+    this.sendAuthed({
+      file_response: {
+        done: { id, file_num: fileNum },
+      },
+    });
+  }
+
+  private fail(message: string): void {
+    rwcLog.error(this.mode, `Aux session failed: ${message}`);
+    this.callbacks.onError?.(message);
+    this.close(message);
+  }
+
+  close(reason = '会话已关闭'): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.clearFallbackTimer();
+    this.webrtc?.close();
+    try {
+      this.sigWs?.close();
+    } catch {}
+    try {
+      this.relayWs?.close();
+    } catch {}
+    this.callbacks.onClosed?.(reason);
+  }
+}

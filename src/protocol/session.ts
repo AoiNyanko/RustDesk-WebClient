@@ -78,6 +78,33 @@ export interface PenInputPayload {
   inRange: boolean;
 }
 
+export interface RemoteCursorShape {
+  css: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  hotx: number;
+  hoty: number;
+}
+
+export interface AudioQualityStatus {
+  host_tier: string;
+  requested_tier: string;
+  effective_tier: string;
+  upgraded_by_host?: boolean;
+  upgraded_by_controller?: boolean;
+  upgraded_by_other_peer?: boolean;
+  input_sample_rate?: number;
+  encode_sample_rate?: number;
+  channels?: number;
+  resampler?: string;
+  codec?: string;
+  bitrate_kbps?: number;
+  frame_ms?: number;
+  fec?: boolean;
+  running?: boolean;
+}
+
 export interface SessionCallbacks {
   onStatus: (status: string, route: ActiveRouteKind) => void;
   onPeerInfo: (info: {
@@ -88,6 +115,11 @@ export interface SessionCallbacks {
     supportsMultiTouch: boolean;
     supportsPen: boolean;
     maxTouchContacts: number;
+    supportsCustomVideoPolicy: boolean;
+    supportsAudioQuality: boolean;
+    supportsTerminal: boolean;
+    supportsI444: boolean;
+    audioQualityStatus?: AudioQualityStatus;
   }) => void;
   onAuthState: (state: AuthPromptState | null) => void;
   onFrameSize: (width: number, height: number) => void;
@@ -99,6 +131,10 @@ export interface SessionCallbacks {
   onPermissionChanged?: (permission: 'keyboard' | 'clipboard' | 'audio', enabled: boolean) => void;
   onPolicyReply?: (reply: PolicyReplyInfo) => void;
   onCursorChange?: (cssCursor: string) => void;
+  onCursorShape?: (shape: RemoteCursorShape) => void;
+  onCursorPosition?: (x: number, y: number) => void;
+  onAudioQualityStatus?: (status: AudioQualityStatus) => void;
+  onBlockInputChanged?: (blocked: boolean) => void;
 }
 
 export interface InitialVideoOptions {
@@ -140,13 +176,71 @@ function isPeerMultiDisplayCapable(version?: string): boolean {
   return maj > 1 || (maj === 1 && (min > 2 || (min === 2 && pat > 4)));
 }
 
-function cursorRgbaToCss(
+export function legacyBitratePercentForKbps(
+  targetKbps: number,
+  width = 1920,
+  height = 1080,
+): number {
+  const presets: Array<[number, number, number]> = [
+    [640, 480, 400],
+    [800, 600, 500],
+    [1024, 768, 800],
+    [1280, 720, 1000],
+    [1366, 768, 1100],
+    [1440, 900, 1300],
+    [1600, 900, 1500],
+    [1920, 1080, 2073],
+    [2048, 1080, 2200],
+    [2560, 1440, 3000],
+    [3440, 1440, 4000],
+    [3840, 2160, 5000],
+    [7680, 4320, 12000],
+  ];
+  const w = width > 0 ? width : 1920;
+  const h = height > 0 ? height : 1080;
+  const pixels = w * h;
+  let bestPixels = 1920 * 1080;
+  let bestBitrate = 2073;
+  let bestDiff = Math.abs(bestPixels - pixels);
+  for (const [pw, ph, br] of presets) {
+    const pp = pw * ph;
+    const diff = Math.abs(pp - pixels);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestPixels = pp;
+      bestBitrate = br;
+    }
+  }
+  const baseBr = Math.round(bestBitrate * (pixels / bestPixels));
+  const calc = (pct: number): number => {
+    const base = baseBr * ((pct * 2) / 100);
+    const factor = base > 2000 ? 1.0 + 0.5 / (1.0 + (base - 2000) * 0.001) : 1.5;
+    return Math.floor(base * factor);
+  };
+  const minPct = 10;
+  const maxPct = 2000;
+  if (targetKbps >= calc(maxPct)) return maxPct;
+  if (targetKbps <= calc(minPct)) return minPct;
+  let lo = minPct;
+  let hi = maxPct;
+  while (lo < hi) {
+    const mid = lo + ((hi - lo) >> 1);
+    if (calc(mid) < targetKbps) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return Math.max(minPct, Math.min(maxPct, lo));
+}
+
+function cursorRgbaToShape(
   width: number,
   height: number,
   hotx: number,
   hoty: number,
   colors: Uint8Array,
-): string | null {
+): RemoteCursorShape | null {
   if (width <= 0 || height <= 0 || width > 128 || height > 128) return null;
   if (colors.length < width * height * 4) return null;
   try {
@@ -160,7 +254,14 @@ function cursorRgbaToCss(
     const dataUrl = canvas.toDataURL('image/png');
     const hx = Math.max(0, Math.min(width - 1, Math.round(hotx)));
     const hy = Math.max(0, Math.min(height - 1, Math.round(hoty)));
-    return `url(${dataUrl}) ${hx} ${hy}, auto`;
+    return {
+      css: `url(${dataUrl}) ${hx} ${hy}, auto`,
+      dataUrl,
+      width,
+      height,
+      hotx: hx,
+      hoty: hy,
+    };
   } catch {
     return null;
   }
@@ -217,7 +318,9 @@ export class RustDeskWebSession {
   private lastMouseY = 0;
 
   // Remote cursor cache & latest host StreamTelemetry
-  private cursorCache = new Map<string, string>();
+  private cursorCache = new Map<string, RemoteCursorShape>();
+  private currentCodecPref: CodecPreference = 'auto';
+  private preferChroma444 = false;
   private hostTelemetry: {
     encoderFps?: number;
     targetBitrateKbps?: number;
@@ -323,9 +426,11 @@ export class RustDeskWebSession {
     }, 1000);
   }
 
-  private buildSupportedDecoding(prefer: CodecPreference = 'auto'): Record<string, any> {
+  private buildSupportedDecoding(
+    prefer: CodecPreference = 'auto',
+    prefer444 = this.preferChroma444,
+  ): Record<string, any> {
     const c = this.supportedCodecs;
-    const enableAll = prefer === 'auto';
     const preferEnumMap: Record<CodecPreference, number> = {
       auto: 0,
       vp9: 1,
@@ -333,13 +438,25 @@ export class RustDeskWebSession {
       h265: 3,
       av1: 5,
     };
-    return {
-      ability_vp9: c.vp9 && (enableAll || prefer === 'vp9') ? 1 : 0,
-      ability_h264: c.h264 && (enableAll || prefer === 'h264') ? 1 : 0,
-      ability_h265: c.h265 && (enableAll || prefer === 'h265') ? 1 : 0,
-      ability_av1: c.av1 && (enableAll || prefer === 'av1') ? 1 : 0,
+    // Always report TRUE decoding abilities so multi-viewer sessions never lose codecs
+    // (such as H264/AV1) from the host's shared `usable` intersection when one viewer picks H265.
+    const out: Record<string, any> = {
+      ability_vp9: c.vp9 ? 1 : 0,
+      ability_h264: c.h264 ? 1 : 0,
+      ability_h265: c.h265 ? 1 : 0,
+      ability_av1: c.av1 ? 1 : 0,
       prefer: preferEnumMap[prefer],
+      prefer_chroma: prefer444 ? 1 : 0, // Chroma.I444 = 1, Chroma.I420 = 0
     };
+    if (prefer444 && c.i444) {
+      out.i444 = {
+        vp9: c.i444.vp9,
+        av1: c.i444.av1,
+        h264: c.i444.h264,
+        h265: false,
+      };
+    }
+    return out;
   }
 
   private buildCustomPolicyOption(policy: {
@@ -359,10 +476,17 @@ export class RustDeskWebSession {
     const minFps = Math.max(5, Math.min(240, Math.round(policy.minFps)));
     const maxFps = Math.max(minFps, Math.min(240, Math.round(policy.maxFps)));
     const requestId = generateUuid();
+    const activeDisp = this.displays[this.currentDisplay] || this.displays[0];
+    const legacyPct = legacyBitratePercentForKbps(
+      target,
+      activeDisp?.width || 1920,
+      activeDisp?.height || 1080,
+    );
     return {
       normalized: { target, ref, minFps, maxFps, requestId },
       option: {
-        image_quality: 0, // ImageQuality.NotSet — structured video_policy takes precedence
+        image_quality: 0, // ImageQuality.NotSet — structured video_policy takes precedence on new hosts
+        custom_image_quality: legacyPct << 8, // Legacy host fallback (capped at 2000%)
         custom_fps: maxFps,
         video_policy: {
           target_bitrate_kbps: target,
@@ -770,6 +894,22 @@ export class RustDeskWebSession {
         const supportsMultiTouch = Boolean(caps?.multi_touch);
         const supportsPen = Boolean(caps?.pen);
         const maxTouchContacts = Number(caps?.max_touch_contacts || (supportsMultiTouch ? 10 : 0));
+        const supportsCustomVideoPolicy = Boolean(caps?.independent_profiles);
+        const supportsAudioQuality = Boolean(caps?.independent_profiles);
+        const supportsTerminal = Boolean(pi.features?.terminal);
+        const i444Probe = this.supportedCodecs.i444;
+        const supportsI444 = Boolean(i444Probe && (i444Probe.av1 || i444Probe.h264 || i444Probe.vp9));
+        let audioQualityStatus: AudioQualityStatus | undefined;
+        if (typeof pi.platform_additions === 'string' && pi.platform_additions.trim().startsWith('{')) {
+          try {
+            const additions = JSON.parse(pi.platform_additions);
+            if (additions?.audio_quality_status && typeof additions.audio_quality_status === 'object') {
+              audioQualityStatus = additions.audio_quality_status as AudioQualityStatus;
+            }
+          } catch {
+            // ignore
+          }
+        }
 
         rwcLog.info('session', `Authenticated with ${this.peerHostname} (${pi.platform || 'unknown'} v${pi.version || '?'})`, {
           route: this.routeKind,
@@ -778,6 +918,9 @@ export class RustDeskWebSession {
           supportsMultiTouch,
           supportsPen,
           maxTouchContacts,
+          supportsCustomVideoPolicy,
+          supportsTerminal,
+          supportsI444,
         });
 
         this.callbacks.onAuthState(null);
@@ -789,7 +932,15 @@ export class RustDeskWebSession {
           supportsMultiTouch,
           supportsPen,
           maxTouchContacts,
+          supportsCustomVideoPolicy,
+          supportsAudioQuality,
+          supportsTerminal,
+          supportsI444,
+          audioQualityStatus,
         });
+        if (audioQualityStatus) {
+          this.callbacks.onAudioQualityStatus?.(audioQualityStatus);
+        }
         this.callbacks.onStatus('已连接', this.routeKind);
       }
       return;
@@ -832,30 +983,38 @@ export class RustDeskWebSession {
       const cd = msg.cursor_data;
       const id = String(cd.id ?? '');
       if (id && cd.colors instanceof Uint8Array) {
-        const css = cursorRgbaToCss(
+        const shape = cursorRgbaToShape(
           Number(cd.width || 0),
           Number(cd.height || 0),
           Number(cd.hotx || 0),
           Number(cd.hoty || 0),
           cd.colors,
         );
-        if (css) {
+        if (shape) {
           if (this.cursorCache.size > 64) {
             const firstKey = this.cursorCache.keys().next().value;
             if (firstKey !== undefined) this.cursorCache.delete(firstKey);
           }
-          this.cursorCache.set(id, css);
-          this.callbacks.onCursorChange?.(css);
+          this.cursorCache.set(id, shape);
+          this.callbacks.onCursorChange?.(shape.css);
+          this.callbacks.onCursorShape?.(shape);
         }
       }
       return;
     }
 
     if (msg.cursor_id !== undefined && msg.cursor_id !== null && String(msg.cursor_id) !== '') {
-      const css = this.cursorCache.get(String(msg.cursor_id));
-      if (css) {
-        this.callbacks.onCursorChange?.(css);
+      const shape = this.cursorCache.get(String(msg.cursor_id));
+      if (shape) {
+        this.callbacks.onCursorChange?.(shape.css);
+        this.callbacks.onCursorShape?.(shape);
       }
+      return;
+    }
+
+    if (msg.cursor_position) {
+      const cp = msg.cursor_position;
+      this.callbacks.onCursorPosition?.(Number(cp.x || 0), Number(cp.y || 0));
       return;
     }
 
@@ -930,6 +1089,27 @@ export class RustDeskWebSession {
           this.callbacks.onPermissionChanged?.(name, enabled);
         }
         return;
+      }
+      if (misc.audio_format) {
+        const af = misc.audio_format;
+        this.audioPlayer.configure(Number(af.sample_rate || 48000), Number(af.channels || 2));
+        return;
+      }
+      if (misc.back_notification?.block_input_state !== undefined) {
+        const st = Number(misc.back_notification.block_input_state);
+        // BlockInputState: 1 = BlkOnSucceeded, 3 = BlkOffSucceeded
+        if (st === 1) this.callbacks.onBlockInputChanged?.(true);
+        if (st === 3) this.callbacks.onBlockInputChanged?.(false);
+        return;
+      }
+      if (misc.option?.audio_quality_status) {
+        try {
+          const parsed = JSON.parse(String(misc.option.audio_quality_status)) as AudioQualityStatus;
+          rwcLog.info('audio', 'Host audio quality status updated', parsed);
+          this.callbacks.onAudioQualityStatus?.(parsed);
+        } catch {
+          // ignore malformed status
+        }
       }
       if (misc.option?.custom_video_policy_reply) {
         const rep = misc.option.custom_video_policy_reply;
@@ -1018,8 +1198,14 @@ export class RustDeskWebSession {
   }
 
   private sendLoginRequest(passwordBytes: Uint8Array): void {
+    const savedAudioTier =
+      (typeof window !== 'undefined' &&
+        window.localStorage.getItem(`rwc_audio_tier_${this.target.id}`)) ||
+      'follow';
     const option: Record<string, any> = {
       supported_decoding: this.buildSupportedDecoding('auto'),
+      show_remote_cursor: 2, // BoolOption.Yes so cursor shape & position stream for relative mouse mode
+      audio_quality_request: savedAudioTier,
     };
     const initOpts = this.initialVideoOptions;
     if (initOpts?.quality === 'custom') {
@@ -1199,16 +1385,81 @@ export class RustDeskWebSession {
 
   setCodecPreference(prefer: CodecPreference): void {
     if (!this.authenticated) return;
+    this.currentCodecPref = prefer;
     this.resetAutoFpsControl();
-    rwcLog.info('codec', `Switching codec preference -> ${prefer}`);
+    rwcLog.info('codec', `Switching codec preference -> ${prefer} (i444=${this.preferChroma444})`);
     this.sendSessionMessage({
       misc: {
         option: {
-          supported_decoding: this.buildSupportedDecoding(prefer),
+          supported_decoding: this.buildSupportedDecoding(prefer, this.preferChroma444),
         },
       },
     });
     this.requestRefresh();
+  }
+
+  setChroma444(enabled: boolean): void {
+    if (!this.authenticated) return;
+    this.preferChroma444 = enabled;
+    this.resetAutoFpsControl();
+    rwcLog.info('codec', `Switching 4:4:4 chroma -> ${enabled}`);
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          supported_decoding: this.buildSupportedDecoding(this.currentCodecPref, enabled),
+        },
+      },
+    });
+    this.requestRefresh();
+  }
+
+  setShowRemoteCursor(show: boolean): void {
+    if (!this.authenticated) return;
+    rwcLog.info('cursor', `Setting show_remote_cursor -> ${show}`);
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          show_remote_cursor: show ? 2 : 1, // BoolOption.Yes = 2, No = 1
+        },
+      },
+    });
+  }
+
+  setHostAudioDisabled(disabled: boolean): void {
+    if (!this.authenticated) return;
+    rwcLog.info('audio', `Setting disable_audio -> ${disabled}`);
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          disable_audio: disabled ? 2 : 1,
+        },
+      },
+    });
+  }
+
+  setBlockInput(blocked: boolean): void {
+    if (!this.authenticated) return;
+    rwcLog.info('input', `Setting block_input -> ${blocked}`);
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          block_input: blocked ? 2 : 1,
+        },
+      },
+    });
+  }
+
+  setAudioQuality(tier: string): void {
+    if (!this.authenticated) return;
+    const req = tier.trim() || 'follow';
+    rwcLog.info('audio', `Requesting audio quality tier -> ${req}`);
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          audio_quality_request: req,
+        },
+      },
+    });
   }
 
   setQualityPreset(preset: QualityPreset): void {
