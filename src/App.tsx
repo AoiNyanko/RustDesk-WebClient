@@ -63,7 +63,10 @@ import { PeerGridView } from '@/components/PeerGridView';
 import { SettingsView } from '@/components/SettingsView';
 import { RemoteSessionView } from '@/components/RemoteSessionView';
 import { FileTransferPanel } from '@/components/FileTransferPanel';
-import { FloatingTerminalManager } from '@/components/FloatingTerminalManager';
+import {
+  FloatingTerminalManager,
+  type TerminalSpawnRequest,
+} from '@/components/FloatingTerminalManager';
 import { LoginDialog } from '@/components/LoginDialog';
 import { ServerConfigDialog } from '@/components/ServerConfigDialog';
 import { getOnlinePollIntervalMs, queryPeerOnlineStates } from '@/protocol/onlinePoller';
@@ -127,15 +130,9 @@ export const App: React.FC = () => {
   const [onlineStates, setOnlineStates] = useState<Record<string, boolean>>({});
   const [activeTarget, setActiveTarget] = useState<ConnectTarget | null>(null);
 
-  // Standalone File Transfer / Terminal launched directly from History (never mutates URL HashLink)
+  // Standalone File Transfer & persistent global multi-host Terminal (never mutates URL HashLink)
   const [standaloneFile, setStandaloneFile] = useState<{ target: ConnectTarget; password: string } | null>(null);
-  const [standaloneTerm, setStandaloneTerm] = useState<{
-    target: ConnectTarget;
-    password: string;
-    osLogin?: { username: string; password: string };
-    titlePrefix?: string;
-    spawnNonce: number;
-  } | null>(null);
+  const [termSpawnReq, setTermSpawnReq] = useState<TerminalSpawnRequest | null>(null);
   const [auxAuthPrompt, setAuxAuthPrompt] = useState<{
     mode: 'file' | 'terminal' | 'terminal-admin';
     entry: HistoryEntry;
@@ -244,6 +241,24 @@ export const App: React.FC = () => {
     [transport, onlinePeers, abPeers],
   );
 
+  const openGlobalTerminal = useCallback(
+    (
+      target: ConnectTarget,
+      password: string,
+      osLogin?: { username: string; password: string },
+      titlePrefix?: string,
+    ) => {
+      setTermSpawnReq((prev) => ({
+        nonce: (prev?.nonce || 0) + 1,
+        target,
+        password,
+        osLogin,
+        titlePrefix,
+      }));
+    },
+    [],
+  );
+
   const launchStandaloneAux = useCallback(
     (
       mode: 'file' | 'terminal' | 'terminal-admin',
@@ -259,16 +274,17 @@ export const App: React.FC = () => {
       if (mode === 'file') {
         setStandaloneFile({ target, password: devicePassword });
       } else {
-        setStandaloneTerm((prev) => ({
+        openGlobalTerminal(
           target,
-          password: devicePassword,
+          devicePassword,
           osLogin,
-          titlePrefix: mode === 'terminal-admin' ? `[Admin · ${entry.hostname || entry.id}]` : `[${entry.hostname || entry.id}]`,
-          spawnNonce: (prev?.spawnNonce || 0) + 1,
-        }));
+          mode === 'terminal-admin'
+            ? `[Admin · ${entry.hostname || entry.id}]`
+            : `[${entry.hostname || entry.id}]`,
+        );
       }
     },
-    [transport],
+    [transport, openGlobalTerminal],
   );
 
   const handleOpenHistoryFile = useCallback(
@@ -664,6 +680,9 @@ export const App: React.FC = () => {
           onHotSwitchTransport={(next) =>
             setActiveTarget((prev) => (prev ? { ...prev, transport: next } : prev))
           }
+          onOpenTerminal={(termTarget, password, titlePrefix) =>
+            openGlobalTerminal(termTarget, password, undefined, titlePrefix)
+          }
           onExit={handleExitSession}
         />
       )}
@@ -681,21 +700,13 @@ export const App: React.FC = () => {
         />
       )}
 
-      {standaloneTerm && (
-        <FloatingTerminalManager
-          t={t}
-          open={true}
-          spawnNonce={standaloneTerm.spawnNonce}
-          target={standaloneTerm.target}
-          serverConfig={serverConfig}
-          authToken={user?.token || ''}
-          clientDisplayName={clientDisplayName}
-          password={standaloneTerm.password}
-          osLogin={standaloneTerm.osLogin}
-          titlePrefix={standaloneTerm.titlePrefix}
-          onAllClosed={() => setStandaloneTerm(null)}
-        />
-      )}
+      <FloatingTerminalManager
+        t={t}
+        spawnRequest={termSpawnReq}
+        serverConfig={serverConfig}
+        authToken={user?.token || ''}
+        clientDisplayName={clientDisplayName}
+      />
 
       {auxAuthPrompt && (
         <div className="dialog-backdrop" onClick={() => setAuxAuthPrompt(null)}>

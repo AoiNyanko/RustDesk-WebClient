@@ -49,6 +49,13 @@ export interface AuxSessionCallbacks {
 
 const WEBRTC_RACE_TIMEOUT_MS = 4000;
 
+function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}-${Math.random().toString(16).slice(2)}`;
+}
+
 /**
  * Companion RustDesk session for multiplexed multi-PTY Terminal (`LoginRequest.terminal`)
  * or File Transfer (`LoginRequest.file_transfer`). Shares the exact same signaling,
@@ -315,26 +322,37 @@ export class RustDeskAuxSession {
     this.clearFallbackTimer();
     this.webrtc?.close();
     this.webrtc = null;
-    if (this.relayHost && this.relayUuid) {
-      this.requestWssRelay(this.relayHost, this.relayUuid);
-      this.connectWssRelay(this.relayHost, this.relayUuid);
+    const host = this.relayHost || this.serverConfig.relayServer || this.serverConfig.idServer;
+    if (host && !this.relayConnecting) {
+      // Match session.ts: generate a fresh UUID for WSS relay fallback (never reuse the WebRTC session UUID)
+      const freshUuid = generateUuid();
+      this.relayHost = host;
+      this.relayUuid = freshUuid;
+      rwcLog.warn(this.mode, `WebRTC timed out/failed; falling back to WSS relay (host=${host})`);
+      this.requestWssRelay(host, freshUuid);
+      this.connectWssRelay(host, freshUuid);
     }
   }
 
-  private requestWssRelay(relayServer: string, uuid = ''): void {
+  private requestWssRelay(relayServer: string, uuid = generateUuid()): void {
     if (!this.sigWs || this.sigWs.readyState !== WebSocket.OPEN) return;
+    this.relayUuid = uuid;
     const req = encodeRendezvous({
       request_relay: {
         id: this.target.id,
         uuid,
         relay_server: relayServer,
         secure: true,
-        licence_key: this.serverConfig.key || '',
+        licence_key: this.serverConfig.key || undefined,
         conn_type: this.mode === 'terminal' ? 4 : 1,
-        token: this.authToken || '',
+        token: this.authToken || undefined,
       },
     });
     this.sigWs.send(req);
+    rwcLog.info(this.mode, `Requested aux WSS relay (host=${relayServer})`);
+    if (!this.relayConnecting) {
+      this.connectWssRelay(relayServer, uuid);
+    }
   }
 
   private connectWssRelay(relayServer: string, uuid: string): void {
@@ -347,20 +365,23 @@ export class RustDeskAuxSession {
     this.relayWs = ws;
     ws.onopen = () => {
       if (this.closed) return;
+      if (this.activeTransport === 'webrtc') {
+        ws.close();
+        return;
+      }
+      this.webrtc?.close();
+      this.webrtc = null;
       this.activeTransport = 'ws';
+      // Exact hbbr relay pairing packet matching session.ts (only uuid + licence_key)
       ws.send(
         encodeRendezvous({
           request_relay: {
-            id: this.target.id,
             uuid,
-            relay_server: relayServer,
-            secure: true,
-            licence_key: this.serverConfig.key || '',
-            conn_type: this.mode === 'terminal' ? 4 : 1,
-            token: this.authToken || '',
+            licence_key: this.serverConfig.key || undefined,
           },
         }),
       );
+      rwcLog.info(this.mode, 'Aux WSS relay paired; waiting for SignedId handshake');
     };
     ws.onmessage = (ev) => {
       if (this.closed || this.activeTransport !== 'ws') return;

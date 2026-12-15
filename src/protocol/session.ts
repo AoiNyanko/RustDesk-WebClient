@@ -1669,23 +1669,33 @@ export class RustDeskWebSession {
     }
   }
 
-  sendMouseMove(x: number, y: number): void {
+  sendMouseMove(x: number, y: number, modifiers?: number[]): void {
     if (!this.authenticated) return;
     this.lastMouseX = Math.round(x);
     this.lastMouseY = Math.round(y);
     this.sendSessionMessage({
-      mouse_event: { mask: 0, x: this.lastMouseX, y: this.lastMouseY },
+      mouse_event: {
+        mask: 0,
+        x: this.lastMouseX,
+        y: this.lastMouseY,
+        ...(modifiers && modifiers.length > 0 ? { modifiers } : {}),
+      },
     });
   }
 
-  sendMouseMoveRelative(dx: number, dy: number): void {
+  sendMouseMoveRelative(dx: number, dy: number, modifiers?: number[]): void {
     if (!this.authenticated) return;
     this.sendSessionMessage({
-      mouse_event: { mask: 5, x: Math.round(dx), y: Math.round(dy) },
+      mouse_event: {
+        mask: 5,
+        x: Math.round(dx),
+        y: Math.round(dy),
+        ...(modifiers && modifiers.length > 0 ? { modifiers } : {}),
+      },
     });
   }
 
-  sendMouseButton(button: number, down: boolean, x: number, y: number): void {
+  sendMouseButton(button: number, down: boolean, x: number, y: number, modifiers?: number[]): void {
     if (!this.authenticated) return;
     // 0: left(1), 2: right(2), 1: middle(4), 3: back(8), 4: forward(16)
     const btnFlag =
@@ -1699,17 +1709,23 @@ export class RustDeskWebSession {
     }
     const mask = (btnFlag << 3) | (down ? 1 : 2);
     this.sendSessionMessage({
-      mouse_event: { mask, x: this.lastMouseX, y: this.lastMouseY },
+      mouse_event: {
+        mask,
+        x: this.lastMouseX,
+        y: this.lastMouseY,
+        ...(modifiers && modifiers.length > 0 ? { modifiers } : {}),
+      },
     });
   }
 
-  sendMouseWheel(deltaX: number, deltaY: number): void {
+  sendMouseWheel(deltaX: number, deltaY: number, modifiers?: number[]): void {
     if (!this.authenticated) return;
     this.sendSessionMessage({
       mouse_event: {
         mask: 3,
         x: Math.round(-deltaX / 40),
         y: Math.round(-deltaY / 40),
+        ...(modifiers && modifiers.length > 0 ? { modifiers } : {}),
       },
     });
   }

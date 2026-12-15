@@ -70,8 +70,21 @@ import {
   legacyBitratePercentForKbps,
 } from '@/protocol/session';
 import { KvmClipboardDialog } from './KvmClipboardDialog';
-import { FloatingTerminalManager } from './FloatingTerminalManager';
 import { FileTransferPanel } from './FileTransferPanel';
+
+function extractPointerModifiers(e: {
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  metaKey?: boolean;
+}): number[] {
+  const mods: number[] = [];
+  if (e.ctrlKey) mods.push(4); // ControlKey.Control
+  if (e.altKey) mods.push(1); // ControlKey.Alt
+  if (e.shiftKey) mods.push(29); // ControlKey.Shift
+  if (e.metaKey) mods.push(23); // ControlKey.Meta
+  return mods;
+}
 
 function getAudioTiers(t: Record<I18nKey, string>) {
   return [
@@ -113,6 +126,7 @@ interface RemoteSessionViewProps {
     meta?: { hostname?: string; username?: string; platform?: string },
   ) => void;
   onHotSwitchTransport: (next: TransportPreference) => void;
+  onOpenTerminal: (target: ConnectTarget, password: string, titlePrefix?: string) => void;
   onExit: () => void;
 }
 
@@ -125,6 +139,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   preferences,
   onRouteResolved,
   onHotSwitchTransport,
+  onOpenTerminal,
   onExit,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -200,8 +215,6 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   );
   const [audioQualityStatus, setAudioQualityStatus] = useState<AudioQualityStatus | null>(null);
   const [showFiles, setShowFiles] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(false);
-  const [terminalSpawnNonce, setTerminalSpawnNonce] = useState(0);
   const [sessionPassword, setSessionPassword] = useState<string>(
     () => target.password || getSavedPassword(target.id) || '',
   );
@@ -303,7 +316,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     const canvasEl = canvasRef.current;
     const handleNativeWheel = (ev: WheelEvent) => {
       ev.preventDefault();
-      sessionRef.current?.sendMouseWheel(ev.deltaX, ev.deltaY);
+      sessionRef.current?.sendMouseWheel(ev.deltaX, ev.deltaY, extractPointerModifiers(ev));
     };
     canvasEl?.addEventListener('wheel', handleNativeWheel, { passive: false });
     return () => {
@@ -609,8 +622,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     }
 
     if (e.pointerType !== 'touch') {
+      if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) {
+        e.preventDefault();
+      }
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      sessionRef.current?.sendMouseButton(e.button, true, x, y);
+      sessionRef.current?.sendMouseButton(e.button, true, x, y, extractPointerModifiers(e));
       return;
     }
 
@@ -675,16 +691,17 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     }
 
     if (e.pointerType !== 'touch') {
+      const mods = extractPointerModifiers(e);
       if (pointerLocked) {
         if (e.movementX !== 0 || e.movementY !== 0) {
-          sessionRef.current?.sendMouseMoveRelative(e.movementX, e.movementY);
+          sessionRef.current?.sendMouseMoveRelative(e.movementX, e.movementY, mods);
         }
         return;
       }
       setLocalCursorClientPos({ x: e.clientX, y: e.clientY });
       setCursorSource('local');
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      sessionRef.current?.sendMouseMove(x, y);
+      sessionRef.current?.sendMouseMove(x, y, mods);
       return;
     }
 
@@ -774,7 +791,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
     if (e.pointerType !== 'touch') {
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      sessionRef.current?.sendMouseButton(e.button, false, x, y);
+      sessionRef.current?.sendMouseButton(e.button, false, x, y, extractPointerModifiers(e));
       return;
     }
 
@@ -818,6 +835,13 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!connected) return;
     e.preventDefault();
+    // Ignore OS key-repeat floods on held modifier keys (Ctrl/Shift/Alt/Meta) so long-press + mouse click stays clean
+    if (
+      e.repeat &&
+      (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta')
+    ) {
+      return;
+    }
     const mapped = mapBrowserKeyEvent(e);
     if (mapped) sessionRef.current?.sendKeyPayload(mapped, true);
   };
@@ -976,11 +1000,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               {peerSupportsTerminal && (
                 <button
                   type="button"
-                  className={`pc-tb-btn ${terminalOpen ? 'is-active' : ''}`}
+                  className="pc-tb-btn"
                   title={t.pinTerminal}
                   onClick={() => {
-                    setTerminalOpen(true);
-                    setTerminalSpawnNonce((n) => n + 1);
+                    onOpenTerminal(target, sessionPassword, `[${peerHostname}]`);
                     setPcDropdown('none');
                   }}
                 >
@@ -1260,16 +1283,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         {preferences.toolbarPins.terminal && peerSupportsTerminal && (
           <button
             type="button"
-            className={`icon-btn ${terminalOpen ? 'is-active' : ''}`}
-            style={
-              terminalOpen
-                ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
-                : undefined
-            }
+            className="icon-btn"
             title={t.pinTerminal}
             onClick={() => {
-              setTerminalOpen(true);
-              setTerminalSpawnNonce((n) => n + 1);
+              onOpenTerminal(target, sessionPassword, `[${peerHostname}]`);
             }}
           >
             <TerminalSquare size={15} />
@@ -2648,11 +2665,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   {peerSupportsTerminal && (
                     <button
                       type="button"
-                      className={`gem-chip ${terminalOpen ? 'is-active' : ''}`}
+                      className="gem-chip"
                       style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                       onClick={() => {
-                        setTerminalOpen(true);
-                        setTerminalSpawnNonce((n) => n + 1);
+                        onOpenTerminal(target, sessionPassword, `[${peerHostname}]`);
                         setShowMenu(false);
                       }}
                     >
@@ -3094,18 +3110,6 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         password={sessionPassword}
         selectedWindowsSid={selectedWindowsSidRef.current}
         onClose={() => setShowFiles(false)}
-      />
-
-      <FloatingTerminalManager
-        t={t}
-        open={terminalOpen}
-        spawnNonce={terminalSpawnNonce}
-        target={target}
-        serverConfig={serverConfig}
-        authToken={authToken}
-        clientDisplayName={clientDisplayName}
-        password={sessionPassword}
-        onAllClosed={() => setTerminalOpen(false)}
       />
     </div>
   );

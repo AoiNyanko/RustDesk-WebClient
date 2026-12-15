@@ -26,10 +26,10 @@ interface TerminalSnippet {
 
 const SNIPPETS_STORAGE_KEY = 'rwc_terminal_snippets_v1';
 const DEFAULT_SNIPPETS: TerminalSnippet[] = [
-  { id: 'sys', label: '系统信息', command: 'uname -a || ver' },
-  { id: 'ip', label: '网络地址', command: 'ip a || ipconfig' },
-  { id: 'ps', label: '进程监控', command: 'top || tasklist' },
-  { id: 'disk', label: '磁盘空间', command: 'df -h || wmic logicaldisk get caption,freespace,size' },
+  { id: 'sys', label: 'System Info', command: 'uname -a || ver' },
+  { id: 'ip', label: 'Network IP', command: 'ip a || ipconfig' },
+  { id: 'ps', label: 'Processes', command: 'top || tasklist' },
+  { id: 'disk', label: 'Disk Usage', command: 'df -h || wmic logicaldisk get caption,freespace,size' },
 ];
 
 function loadSnippets(): TerminalSnippet[] {
@@ -52,8 +52,19 @@ function saveSnippets(list: TerminalSnippet[]): void {
   }
 }
 
+export interface TerminalSpawnRequest {
+  nonce: number;
+  target: ConnectTarget;
+  password: string;
+  osLogin?: { username: string; password: string };
+  titlePrefix?: string;
+}
+
 export interface TerminalWindowState {
-  id: number;
+  windowId: number;
+  hostKey: string;
+  remoteTid: number;
+  peerLabel: string;
   title: string;
   x: number;
   y: number;
@@ -67,44 +78,58 @@ export interface TerminalWindowState {
   statusDetail?: string;
 }
 
-interface FloatingTerminalManagerProps {
-  t: Record<I18nKey, string>;
-  open: boolean;
-  spawnNonce: number;
+interface HostAuxEntry {
+  hostKey: string;
+  aux: RustDeskAuxSession;
   target: ConnectTarget;
-  serverConfig: ServerConfig;
-  authToken: string;
-  clientDisplayName: string;
   password: string;
   osLogin?: { username: string; password: string };
   titlePrefix?: string;
-  onAllClosed: () => void;
+  nextRemoteTid: number;
+  status: 'connecting' | 'ready' | 'error';
+  error?: string;
+}
+
+interface FloatingTerminalManagerProps {
+  t: Record<I18nKey, string>;
+  spawnRequest: TerminalSpawnRequest | null;
+  serverConfig: ServerConfig;
+  authToken: string;
+  clientDisplayName: string;
 }
 
 const encoder = new TextEncoder();
 
+function buildHostKey(target: ConnectTarget, osLogin?: { username: string; password: string }): string {
+  const adminUser = osLogin?.username?.trim() || '';
+  return `${target.id}|${adminUser}`;
+}
+
+/**
+ * Global, persistent, multi-host-isolated floating Web Terminal manager.
+ * - Mounted once at App root so exiting or switching desktop sessions NEVER closes open terminals.
+ * - Each distinct `(peerId, adminUser)` gets its own isolated `RustDeskAuxSession` and `remoteTid`
+ *   namespace, completely preventing stream cross-wiring when multiple hosts are open simultaneously.
+ */
 export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = ({
   t,
-  open,
-  spawnNonce,
-  target,
+  spawnRequest,
   serverConfig,
   authToken,
   clientDisplayName,
-  password,
-  osLogin,
-  titlePrefix,
-  onAllClosed,
 }) => {
-  const auxRef = useRef<RustDeskAuxSession | null>(null);
-  const termsRef = useRef<Map<number, { term: XTerm; fit: FitAddon; openedSent: boolean }>>(new Map());
+  const hostsRef = useRef<Map<string, HostAuxEntry>>(new Map());
+  const termsRef = useRef<
+    Map<number, { hostKey: string; remoteTid: number; term: XTerm; fit: FitAddon; openedSent: boolean }>
+  >(new Map());
   const containersRef = useRef<Map<number, HTMLDivElement>>(new Map());
-  const nextIdRef = useRef(0);
+  const nextWindowIdRef = useRef(1);
   const nextZRef = useRef(100);
-  const prevSpawnNonceRef = useRef(0);
+  const lastSpawnNonceRef = useRef(0);
 
-  const [connStatus, setConnStatus] = useState<'idle' | 'connecting' | 'ready' | 'error'>('idle');
-  const [connError, setConnError] = useState<string | null>(null);
+  const [hostStatuses, setHostStatuses] = useState<
+    Record<string, { status: 'connecting' | 'ready' | 'error'; error?: string }>
+  >({});
   const [windows, setWindows] = useState<TerminalWindowState[]>([]);
   const [focusedId, setFocusedId] = useState<number | null>(null);
   const [showSnippets, setShowSnippets] = useState(false);
@@ -112,175 +137,242 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
   const [newLabel, setNewLabel] = useState('');
   const [newCmd, setNewCmd] = useState('');
 
-  const focusWindow = useCallback((id: number) => {
+  // Clean up all sessions on full app unmount only
+  useEffect(() => {
+    return () => {
+      for (const [, host] of hostsRef.current) {
+        host.aux.close();
+      }
+      hostsRef.current.clear();
+      for (const [, entry] of termsRef.current) {
+        entry.term.dispose();
+      }
+      termsRef.current.clear();
+      containersRef.current.clear();
+    };
+  }, []);
+
+  const focusWindow = useCallback((windowId: number) => {
     const z = ++nextZRef.current;
-    setFocusedId(id);
+    setFocusedId(windowId);
     setWindows((prev) =>
-      prev.map((w) => (w.id === id ? { ...w, z, minimized: false } : w)),
+      prev.map((w) => (w.windowId === windowId ? { ...w, z, minimized: false } : w)),
     );
     window.setTimeout(() => {
-      termsRef.current.get(id)?.term.focus();
+      termsRef.current.get(windowId)?.term.focus();
     }, 20);
   }, []);
 
-  const syncTerminalSize = useCallback((id: number) => {
-    const entry = termsRef.current.get(id);
+  const syncTerminalSize = useCallback((windowId: number) => {
+    const entry = termsRef.current.get(windowId);
     if (!entry) return;
+    const host = hostsRef.current.get(entry.hostKey);
     try {
       entry.fit.fit();
       const rows = entry.term.rows || 24;
       const cols = entry.term.cols || 80;
-      if (auxRef.current && entry.openedSent) {
-        auxRef.current.resizeTerminal(id, rows, cols);
+      if (host && host.status === 'ready' && entry.openedSent) {
+        host.aux.resizeTerminal(entry.remoteTid, rows, cols);
       }
     } catch {
       // ignore fit error on hidden container
     }
   }, []);
 
-  const spawnWindow = useCallback(() => {
-    const id = nextIdRef.current++;
-    const offset = (id % 6) * 26;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const w = Math.min(760, Math.max(420, vw - 80));
-    const h = Math.min(460, Math.max(280, vh - 160));
-    const x = Math.max(16, Math.min(vw - w - 16, 48 + offset));
-    const y = Math.max(64, Math.min(vh - h - 52, 76 + offset));
-    const z = ++nextZRef.current;
-    setWindows((prev) => [
-      ...prev,
-      {
-        id,
-        title: `${titlePrefix ? `${titlePrefix} ` : ''}${t.termTitle} #${id + 1}`,
-        x,
-        y,
-        w,
-        h,
-        z,
-        minimized: false,
-        maximized: false,
-        inPageFullscreen: false,
-        status: 'opening',
-      },
-    ]);
-    setFocusedId(id);
-  }, [titlePrefix]);
-
-  // Connect companion terminal session when opened
-  useEffect(() => {
-    if (!open) {
-      if (auxRef.current) {
-        auxRef.current.close();
-        auxRef.current = null;
+  const findWindowIdForHostTid = useCallback((hostKey: string, remoteTid: number): number | null => {
+    for (const [wid, entry] of termsRef.current.entries()) {
+      if (entry.hostKey === hostKey && entry.remoteTid === remoteTid) {
+        return wid;
       }
-      for (const [, entry] of termsRef.current) {
-        entry.term.dispose();
-      }
-      termsRef.current.clear();
-      containersRef.current.clear();
-      setWindows([]);
-      setConnStatus('idle');
-      setConnError(null);
-      return;
     }
+    return null;
+  }, []);
 
-    if (!auxRef.current) {
-      setConnStatus('connecting');
-      setConnError(null);
+  const ensureHostSession = useCallback(
+    (req: Omit<TerminalSpawnRequest, 'nonce'>): HostAuxEntry => {
+      const hostKey = buildHostKey(req.target, req.osLogin);
+      const existing = hostsRef.current.get(hostKey);
+      if (existing && existing.status !== 'error') {
+        return existing;
+      }
+      if (existing) {
+        existing.aux.close();
+        hostsRef.current.delete(hostKey);
+      }
+
+      const entry: HostAuxEntry = {
+        hostKey,
+        aux: null as unknown as RustDeskAuxSession,
+        target: req.target,
+        password: req.password,
+        osLogin: req.osLogin,
+        titlePrefix: req.titlePrefix,
+        nextRemoteTid: 0,
+        status: 'connecting',
+      };
+
       const aux = new RustDeskAuxSession(
         'terminal',
-        target,
+        req.target,
         serverConfig,
         authToken,
         clientDisplayName,
-        password,
+        req.password,
         {
           onAuthenticated: () => {
-            setConnStatus('ready');
-            // Open any already-mounted windows
-            for (const [tid, entry] of termsRef.current) {
-              if (!entry.openedSent) {
-                entry.openedSent = true;
+            entry.status = 'ready';
+            entry.error = undefined;
+            setHostStatuses((prev) => ({ ...prev, [hostKey]: { status: 'ready' } }));
+            // Open any already-mounted terminal windows belonging to THIS hostKey only
+            for (const [, termEntry] of termsRef.current.entries()) {
+              if (termEntry.hostKey === hostKey && !termEntry.openedSent) {
+                termEntry.openedSent = true;
                 try {
-                  entry.fit.fit();
+                  termEntry.fit.fit();
                 } catch {}
-                aux.openTerminal(tid, entry.term.rows || 24, entry.term.cols || 80);
+                aux.openTerminal(
+                  termEntry.remoteTid,
+                  termEntry.term.rows || 24,
+                  termEntry.term.cols || 80,
+                );
               }
             }
           },
           onError: (err) => {
-            setConnStatus('error');
-            setConnError(err);
+            entry.status = 'error';
+            entry.error = err;
+            setHostStatuses((prev) => ({ ...prev, [hostKey]: { status: 'error', error: err } }));
           },
           onClosed: (reason) => {
-            setConnStatus('error');
-            setConnError(reason);
+            entry.status = 'error';
+            entry.error = reason;
+            setHostStatuses((prev) => ({ ...prev, [hostKey]: { status: 'error', error: reason } }));
           },
-          onTerminalOpened: (tid, success, message) => {
+          onTerminalOpened: (remoteTid, success, message) => {
             setWindows((prev) =>
               prev.map((w) =>
-                w.id === tid
+                w.hostKey === hostKey && w.remoteTid === remoteTid
                   ? {
                       ...w,
                       status: success ? 'open' : 'error',
-                      statusDetail: success ? undefined : message || '打开失败',
+                      statusDetail: success ? undefined : message || 'Open failed',
                     }
                   : w,
               ),
             );
-            if (success) {
-              window.setTimeout(() => syncTerminalSize(tid), 60);
-            } else {
-              termsRef.current.get(tid)?.term.writeln(`\r\n\x1b[31m[打开失败] ${message}\x1b[0m`);
+            const wid = findWindowIdForHostTid(hostKey, remoteTid);
+            if (wid !== null) {
+              if (success) {
+                window.setTimeout(() => syncTerminalSize(wid), 60);
+              } else {
+                termsRef.current.get(wid)?.term.writeln(`\r\n\x1b[31m[Error] ${message}\x1b[0m`);
+              }
             }
           },
-          onTerminalData: (tid, data) => {
-            termsRef.current.get(tid)?.term.write(data);
+          onTerminalData: (remoteTid, data) => {
+            const wid = findWindowIdForHostTid(hostKey, remoteTid);
+            if (wid !== null) {
+              termsRef.current.get(wid)?.term.write(data);
+            }
           },
-          onTerminalClosed: (tid, exitCode) => {
+          onTerminalClosed: (remoteTid, exitCode) => {
             setWindows((prev) =>
               prev.map((w) =>
-                w.id === tid ? { ...w, status: 'closed', statusDetail: `退出码 ${exitCode}` } : w,
+                w.hostKey === hostKey && w.remoteTid === remoteTid
+                  ? { ...w, status: 'closed', statusDetail: `exit ${exitCode}` }
+                  : w,
               ),
             );
-            termsRef.current
-              .get(tid)
-              ?.term.writeln(`\r\n\x1b[33m[终端已退出，exitCode=${exitCode}]\x1b[0m`);
+            const wid = findWindowIdForHostTid(hostKey, remoteTid);
+            if (wid !== null) {
+              termsRef.current
+                .get(wid)
+                ?.term.writeln(`\r\n\x1b[33m[Terminal exited, exitCode=${exitCode}]\x1b[0m`);
+            }
           },
-          onTerminalError: (tid, message) => {
+          onTerminalError: (remoteTid, message) => {
             setWindows((prev) =>
               prev.map((w) =>
-                w.id === tid ? { ...w, status: 'error', statusDetail: message } : w,
+                w.hostKey === hostKey && w.remoteTid === remoteTid
+                  ? { ...w, status: 'error', statusDetail: message }
+                  : w,
               ),
             );
-            termsRef.current.get(tid)?.term.writeln(`\r\n\x1b[31m[错误] ${message}\x1b[0m`);
+            const wid = findWindowIdForHostTid(hostKey, remoteTid);
+            if (wid !== null) {
+              termsRef.current.get(wid)?.term.writeln(`\r\n\x1b[31m[Error] ${message}\x1b[0m`);
+            }
           },
         },
-        osLogin,
+        req.osLogin,
       );
-      auxRef.current = aux;
-      void aux.start();
-    }
-  }, [open, target, serverConfig, authToken, clientDisplayName, password, syncTerminalSize]);
 
-  // Spawn a new terminal window when toolbar requests one
+      entry.aux = aux;
+      hostsRef.current.set(hostKey, entry);
+      setHostStatuses((prev) => ({ ...prev, [hostKey]: { status: 'connecting' } }));
+      void aux.start();
+      return entry;
+    },
+    [serverConfig, authToken, clientDisplayName, findWindowIdForHostTid, syncTerminalSize],
+  );
+
+  const spawnWindowForHost = useCallback(
+    (req: Omit<TerminalSpawnRequest, 'nonce'>) => {
+      const host = ensureHostSession(req);
+      const windowId = nextWindowIdRef.current++;
+      const remoteTid = host.nextRemoteTid++;
+      const offset = ((windowId - 1) % 6) * 26;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const w = Math.min(760, Math.max(420, vw - 80));
+      const h = Math.min(460, Math.max(280, vh - 160));
+      const x = Math.max(16, Math.min(vw - w - 16, 48 + offset));
+      const y = Math.max(64, Math.min(vh - h - 52, 76 + offset));
+      const z = ++nextZRef.current;
+      const peerLabel = req.target.alias || req.target.id;
+      const prefix = req.titlePrefix || `[${peerLabel}]`;
+
+      setWindows((prev) => [
+        ...prev,
+        {
+          windowId,
+          hostKey: host.hostKey,
+          remoteTid,
+          peerLabel,
+          title: `${prefix} ${t.termTitle} #${remoteTid + 1}`,
+          x,
+          y,
+          w,
+          h,
+          z,
+          minimized: false,
+          maximized: false,
+          inPageFullscreen: false,
+          status: 'opening',
+        },
+      ]);
+      setFocusedId(windowId);
+    },
+    [ensureHostSession, t.termTitle],
+  );
+
+  // Handle incoming terminal spawn requests from App / RemoteSessionView / History cards
   useEffect(() => {
-    if (!open) return;
-    if (spawnNonce !== prevSpawnNonceRef.current) {
-      prevSpawnNonceRef.current = spawnNonce;
-      spawnWindow();
-    } else if (windows.length === 0) {
-      spawnWindow();
-    }
-  }, [open, spawnNonce, spawnWindow, windows.length]);
+    if (!spawnRequest || spawnRequest.nonce === lastSpawnNonceRef.current) return;
+    lastSpawnNonceRef.current = spawnRequest.nonce;
+    spawnWindowForHost({
+      target: spawnRequest.target,
+      password: spawnRequest.password,
+      osLogin: spawnRequest.osLogin,
+      titlePrefix: spawnRequest.titlePrefix,
+    });
+  }, [spawnRequest, spawnWindowForHost]);
 
   // Mount xterm instances onto newly rendered containers
   useEffect(() => {
-    if (!open) return;
     for (const win of windows) {
-      if (termsRef.current.has(win.id)) continue;
-      const el = containersRef.current.get(win.id);
+      if (termsRef.current.has(win.windowId)) continue;
+      const el = containersRef.current.get(win.windowId);
       if (!el) continue;
       const term = new XTerm({
         cursorBlink: true,
@@ -300,56 +392,66 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
       try {
         fit.fit();
       } catch {}
-      const tid = win.id;
+      const hostKey = win.hostKey;
+      const remoteTid = win.remoteTid;
       term.onData((data) => {
-        auxRef.current?.sendTerminalData(tid, encoder.encode(data));
+        hostsRef.current.get(hostKey)?.aux.sendTerminalData(remoteTid, encoder.encode(data));
       });
-      const openedSent = connStatus === 'ready';
-      termsRef.current.set(tid, { term, fit, openedSent });
-      if (openedSent && auxRef.current) {
-        auxRef.current.openTerminal(tid, term.rows || 24, term.cols || 80);
+      const host = hostsRef.current.get(hostKey);
+      const openedSent = Boolean(host && host.status === 'ready');
+      termsRef.current.set(win.windowId, { hostKey, remoteTid, term, fit, openedSent });
+      if (openedSent && host) {
+        host.aux.openTerminal(remoteTid, term.rows || 24, term.cols || 80);
       }
       term.focus();
     }
-  }, [open, windows, connStatus]);
+  }, [windows]);
 
   // Re-fit terminals on browser resize
   useEffect(() => {
-    if (!open) return;
+    if (windows.length === 0) return;
     const onResize = () => {
       for (const w of windows) {
-        if (!w.minimized) syncTerminalSize(w.id);
+        if (!w.minimized) syncTerminalSize(w.windowId);
       }
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, [open, windows, syncTerminalSize]);
+  }, [windows, syncTerminalSize]);
 
-  const closeWindow = useCallback(
-    (id: number) => {
-      auxRef.current?.closeTerminal(id);
-      const entry = termsRef.current.get(id);
-      if (entry) {
-        entry.term.dispose();
-        termsRef.current.delete(id);
-      }
-      containersRef.current.delete(id);
-      setWindows((prev) => {
-        const next = prev.filter((w) => w.id !== id);
-        if (next.length === 0) {
-          window.setTimeout(onAllClosed, 0);
+  const closeWindow = useCallback((windowId: number) => {
+    const entry = termsRef.current.get(windowId);
+    if (entry) {
+      hostsRef.current.get(entry.hostKey)?.aux.closeTerminal(entry.remoteTid);
+      entry.term.dispose();
+      termsRef.current.delete(windowId);
+    }
+    containersRef.current.delete(windowId);
+    setWindows((prev) => {
+      const targetWin = prev.find((w) => w.windowId === windowId);
+      const next = prev.filter((w) => w.windowId !== windowId);
+      if (targetWin && !next.some((w) => w.hostKey === targetWin.hostKey)) {
+        // No remaining windows for this hostKey -> cleanly tear down ONLY this host's aux session
+        const host = hostsRef.current.get(targetWin.hostKey);
+        if (host) {
+          host.aux.close();
+          hostsRef.current.delete(targetWin.hostKey);
         }
-        return next;
-      });
-    },
-    [onAllClosed],
-  );
+        setHostStatuses((hs) => {
+          const copy = { ...hs };
+          delete copy[targetWin.hostKey];
+          return copy;
+        });
+      }
+      return next;
+    });
+  }, []);
 
-  const startDrag = (id: number, e: React.PointerEvent) => {
-    const win = windows.find((w) => w.id === id);
+  const startDrag = (windowId: number, e: React.PointerEvent) => {
+    const win = windows.find((w) => w.windowId === windowId);
     if (!win || win.maximized || win.inPageFullscreen) return;
     e.preventDefault();
-    focusWindow(id);
+    focusWindow(windowId);
     const startX = e.clientX;
     const startY = e.clientY;
     const origX = win.x;
@@ -357,7 +459,9 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
     const onMove = (ev: PointerEvent) => {
       const nx = Math.max(0, Math.min(window.innerWidth - 160, origX + (ev.clientX - startX)));
       const ny = Math.max(4, Math.min(window.innerHeight - 60, origY + (ev.clientY - startY)));
-      setWindows((prev) => prev.map((w) => (w.id === id ? { ...w, x: nx, y: ny } : w)));
+      setWindows((prev) =>
+        prev.map((w) => (w.windowId === windowId ? { ...w, x: nx, y: ny } : w)),
+      );
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
@@ -367,12 +471,12 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
     window.addEventListener('pointerup', onUp);
   };
 
-  const startResize = (id: number, e: React.PointerEvent) => {
-    const win = windows.find((w) => w.id === id);
+  const startResize = (windowId: number, e: React.PointerEvent) => {
+    const win = windows.find((w) => w.windowId === windowId);
     if (!win || win.maximized || win.inPageFullscreen) return;
     e.preventDefault();
     e.stopPropagation();
-    focusWindow(id);
+    focusWindow(windowId);
     const startX = e.clientX;
     const startY = e.clientY;
     const origW = win.w;
@@ -380,48 +484,59 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
     const onMove = (ev: PointerEvent) => {
       const nw = Math.max(360, Math.min(window.innerWidth - win.x - 8, origW + (ev.clientX - startX)));
       const nh = Math.max(220, Math.min(window.innerHeight - win.y - 8, origH + (ev.clientY - startY)));
-      setWindows((prev) => prev.map((w) => (w.id === id ? { ...w, w: nw, h: nh } : w)));
+      setWindows((prev) =>
+        prev.map((w) => (w.windowId === windowId ? { ...w, w: nw, h: nh } : w)),
+      );
     };
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
-      window.setTimeout(() => syncTerminalSize(id), 30);
+      window.setTimeout(() => syncTerminalSize(windowId), 30);
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
 
-  const toggleMaximize = (id: number) => {
+  const toggleMaximize = (windowId: number) => {
     setWindows((prev) =>
       prev.map((w) =>
-        w.id === id ? { ...w, maximized: !w.maximized, inPageFullscreen: false, minimized: false } : w,
+        w.windowId === windowId
+          ? { ...w, maximized: !w.maximized, inPageFullscreen: false, minimized: false }
+          : w,
       ),
     );
-    window.setTimeout(() => syncTerminalSize(id), 40);
+    window.setTimeout(() => syncTerminalSize(windowId), 40);
   };
 
-  const toggleInPageFullscreen = (id: number) => {
+  const toggleInPageFullscreen = (windowId: number) => {
     setWindows((prev) =>
       prev.map((w) =>
-        w.id === id ? { ...w, inPageFullscreen: !w.inPageFullscreen, maximized: false, minimized: false } : w,
+        w.windowId === windowId
+          ? { ...w, inPageFullscreen: !w.inPageFullscreen, maximized: false, minimized: false }
+          : w,
       ),
     );
-    window.setTimeout(() => syncTerminalSize(id), 40);
+    window.setTimeout(() => syncTerminalSize(windowId), 40);
   };
 
-  const minimizeWindow = (id: number) => {
-    setWindows((prev) => prev.map((w) => (w.id === id ? { ...w, minimized: true } : w)));
+  const minimizeWindow = (windowId: number) => {
+    setWindows((prev) =>
+      prev.map((w) => (w.windowId === windowId ? { ...w, minimized: true } : w)),
+    );
   };
 
-  const runSnippet = (cmd: string) => {
+  const runSnippet = (cmd: string, targetWindowId?: number) => {
     const active =
-      windows.find((w) => w.id === focusedId && !w.minimized) ||
+      (targetWindowId !== undefined ? windows.find((w) => w.windowId === targetWindowId) : undefined) ||
+      windows.find((w) => w.windowId === focusedId && !w.minimized) ||
       windows.find((w) => !w.minimized) ||
       windows[0];
     if (!active) return;
-    if (active.minimized) focusWindow(active.id);
-    auxRef.current?.sendTerminalData(active.id, encoder.encode(`${cmd}\r`));
-    termsRef.current.get(active.id)?.term.focus();
+    if (active.minimized) focusWindow(active.windowId);
+    hostsRef.current
+      .get(active.hostKey)
+      ?.aux.sendTerminalData(active.remoteTid, encoder.encode(`${cmd}\r`));
+    termsRef.current.get(active.windowId)?.term.focus();
   };
 
   const addSnippet = () => {
@@ -441,7 +556,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
     saveSnippets(next);
   };
 
-  if (!open) return null;
+  if (windows.length === 0) return null;
 
   const minimizedWindows = windows.filter((w) => w.minimized);
 
@@ -450,6 +565,9 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
       {windows.map((win) => {
         const isFs = win.inPageFullscreen;
         const isMax = win.maximized;
+        const hState = hostStatuses[win.hostKey];
+        const connStatus = hState?.status || 'connecting';
+        const connError = hState?.error;
         const style: React.CSSProperties = isFs
           ? {
               position: 'fixed',
@@ -479,16 +597,16 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
 
         return (
           <div
-            key={win.id}
+            key={win.windowId}
             className="remote-terminal-frame"
-            onPointerDown={() => focusWindow(win.id)}
+            onPointerDown={() => focusWindow(win.windowId)}
             style={{
               ...style,
               display: win.minimized ? 'none' : 'flex',
               flexDirection: 'column',
               background: '#11131a',
               border:
-                focusedId === win.id
+                focusedId === win.windowId
                   ? '1px solid var(--md-primary)'
                   : '1px solid var(--md-card-outline)',
               boxShadow: 'var(--md-elev-2)',
@@ -498,8 +616,8 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
           >
             {/* Title bar (adapts to light/dark theme; terminal canvas below stays dark) */}
             <div
-              onPointerDown={(e) => startDrag(win.id, e)}
-              onDoubleClick={() => toggleMaximize(win.id)}
+              onPointerDown={(e) => startDrag(win.windowId, e)}
+              onDoubleClick={() => toggleMaximize(win.windowId)}
               style={{
                 height: 36,
                 padding: '0 10px',
@@ -522,7 +640,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                     ? connError || t.peerDisconnected
                     : win.status === 'opening'
                       ? t.termStartingPty
-                      : win.statusDetail || `${target.alias || target.id}`}
+                      : win.statusDetail || win.peerLabel}
               </span>
               <div style={{ flex: 1 }} />
               <button
@@ -530,7 +648,15 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 title={t.termNewWindow}
                 onClick={(e) => {
                   e.stopPropagation();
-                  spawnWindow();
+                  const host = hostsRef.current.get(win.hostKey);
+                  if (host) {
+                    spawnWindowForHost({
+                      target: host.target,
+                      password: host.password,
+                      osLogin: host.osLogin,
+                      titlePrefix: host.titlePrefix,
+                    });
+                  }
                 }}
                 style={titleBtnStyle}
               >
@@ -556,7 +682,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 title={t.termMinimize}
                 onClick={(e) => {
                   e.stopPropagation();
-                  minimizeWindow(win.id);
+                  minimizeWindow(win.windowId);
                 }}
                 style={titleBtnStyle}
               >
@@ -567,7 +693,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 title={isMax ? t.termRestore : t.termMaximize}
                 onClick={(e) => {
                   e.stopPropagation();
-                  toggleMaximize(win.id);
+                  toggleMaximize(win.windowId);
                 }}
                 style={titleBtnStyle}
               >
@@ -578,7 +704,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 title={isFs ? t.termExitInPageFs : t.termInPageFs}
                 onClick={(e) => {
                   e.stopPropagation();
-                  toggleInPageFullscreen(win.id);
+                  toggleInPageFullscreen(win.windowId);
                 }}
                 style={titleBtnStyle}
               >
@@ -589,7 +715,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 title={t.termClose}
                 onClick={(e) => {
                   e.stopPropagation();
-                  closeWindow(win.id);
+                  closeWindow(win.windowId);
                 }}
                 style={{ ...titleBtnStyle, color: 'var(--md-red)' }}
               >
@@ -627,7 +753,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                     >
                       <button
                         type="button"
-                        onClick={() => runSnippet(s.command)}
+                        onClick={() => runSnippet(s.command, win.windowId)}
                         title={s.command}
                         style={{
                           background: 'none',
@@ -647,7 +773,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                       <button
                         type="button"
                         onClick={() => deleteSnippet(s.id)}
-                        title="删除"
+                        title={t.fileDelete}
                         style={{
                           background: 'none',
                           border: 'none',
@@ -700,7 +826,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
             {/* xterm canvas mount (always dark interior) */}
             <div
               ref={(el) => {
-                if (el) containersRef.current.set(win.id, el);
+                if (el) containersRef.current.set(win.windowId, el);
               }}
               style={{
                 flex: 1,
@@ -714,7 +840,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
             {/* Bottom-right resize grip */}
             {!isFs && !isMax && (
               <div
-                onPointerDown={(e) => startResize(win.id, e)}
+                onPointerDown={(e) => startResize(win.windowId, e)}
                 style={{
                   position: 'absolute',
                   right: 0,
@@ -746,9 +872,9 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
         >
           {minimizedWindows.map((w) => (
             <button
-              key={w.id}
+              key={w.windowId}
               type="button"
-              onClick={() => focusWindow(w.id)}
+              onClick={() => focusWindow(w.windowId)}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
