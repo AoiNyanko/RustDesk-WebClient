@@ -303,6 +303,9 @@ export class RustDeskWebSession {
 
   private relayHost = '';
   private fallbackTimer: number | null = null;
+  private punchHoleRetryTimer: number | null = null;
+  private punchHolePayload: Uint8Array | null = null;
+  private punchHoleRetryCount = 0;
   private initialFrameTimers: number[] = [];
   private receivedAnyVideoFrame = false;
   private selectedWindowsSid: number | undefined;
@@ -535,6 +538,7 @@ export class RustDeskWebSession {
       const rtc = new BrowserWebRtcTransport({
         onOpen: (route) => {
           if (this.closed || this.activeTransport !== 'none') return;
+          this.clearPunchHoleRetryTimer();
           this.clearFallbackTimer();
           this.activeTransport = 'webrtc';
           this.routeKind = route;
@@ -586,6 +590,7 @@ export class RustDeskWebSession {
       },
     });
     this.sigWs?.send(req);
+    this.startPunchHoleRetry(req);
     rwcLog.info('signal', `Sent PunchHoleRequest (peer=${this.target.id}, webrtc=${tryWebRtc})`);
     this.callbacks.onStatus(
       tryWebRtc ? '已发送连接请求（WebRTC P2P 优先）...' : '已发送连接请求（WSS 中继）...',
@@ -593,8 +598,50 @@ export class RustDeskWebSession {
     );
   }
 
+  private startPunchHoleRetry(payload: Uint8Array): void {
+    this.clearPunchHoleRetryTimer();
+    this.punchHolePayload = payload;
+    this.punchHoleRetryCount = 0;
+    this.punchHoleRetryTimer = window.setInterval(() => {
+      if (
+        this.closed ||
+        this.activeTransport !== 'none' ||
+        !this.punchHolePayload ||
+        !this.sigWs ||
+        this.sigWs.readyState !== WebSocket.OPEN
+      ) {
+        this.clearPunchHoleRetryTimer();
+        return;
+      }
+      if (this.punchHoleRetryCount >= 7) {
+        this.clearPunchHoleRetryTimer();
+        return;
+      }
+      this.punchHoleRetryCount += 1;
+      try {
+        this.sigWs.send(this.punchHolePayload);
+        rwcLog.info(
+          'signal',
+          `Retrying PunchHoleRequest #${this.punchHoleRetryCount + 1} (peer=${this.target.id})`,
+        );
+      } catch {
+        this.clearPunchHoleRetryTimer();
+      }
+    }, 3000);
+  }
+
+  private clearPunchHoleRetryTimer(): void {
+    if (this.punchHoleRetryTimer !== null) {
+      window.clearInterval(this.punchHoleRetryTimer);
+      this.punchHoleRetryTimer = null;
+    }
+    this.punchHolePayload = null;
+    this.punchHoleRetryCount = 0;
+  }
+
   private async handleSignalingMessage(msg: Record<string, any>): Promise<void> {
     if (msg.punch_hole_response) {
+      this.clearPunchHoleRetryTimer();
       const phr = msg.punch_hole_response;
       rwcLog.info('signal', 'Received PunchHoleResponse', {
         failure: phr.failure,
@@ -647,6 +694,7 @@ export class RustDeskWebSession {
     }
 
     if (msg.relay_response) {
+      this.clearPunchHoleRetryTimer();
       const rr = msg.relay_response;
       rwcLog.info('signal', 'Received RelayResponse', {
         refuse_reason: rr.refuse_reason || undefined,
@@ -2075,6 +2123,7 @@ export class RustDeskWebSession {
       this.switchReconnectTimer = null;
     }
     rwcLog.info('session', `Closing session (remoteInitiated=${remoteInitiated}): ${reason}`);
+    this.clearPunchHoleRetryTimer();
     this.clearFallbackTimer();
     this.clearInitialFrameWatchdog();
     if (this.metricsTimer !== null) {

@@ -68,6 +68,9 @@ export class RustDeskAuxSession {
   private activeTransport: 'none' | 'webrtc' | 'ws' = 'none';
   private encryptor: SodiumEncryptor | null = null;
   private fallbackTimer: number | null = null;
+  private punchHoleRetryTimer: number | null = null;
+  private punchHolePayload: Uint8Array | null = null;
+  private punchHoleRetryCount = 0;
   private relayHost = '';
   private relayUuid = '';
   private webrtcSessionKey = '';
@@ -140,6 +143,7 @@ export class RustDeskAuxSession {
       const rtc = new BrowserWebRtcTransport({
         onOpen: () => {
           if (this.closed || this.activeTransport !== 'none') return;
+          this.clearPunchHoleRetryTimer();
           this.clearFallbackTimer();
           this.activeTransport = 'webrtc';
           rwcLog.info(this.mode, `${this.mode} aux transport selected: webrtc-p2p`);
@@ -196,7 +200,50 @@ export class RustDeskAuxSession {
       },
     });
     this.sigWs.send(req);
+    this.startPunchHoleRetry(req);
     rwcLog.info(this.mode, `Sent aux PunchHoleRequest (peer=${this.target.id}, webrtc=${Boolean(webrtcOffer)})`);
+  }
+
+  private startPunchHoleRetry(payload: Uint8Array): void {
+    this.clearPunchHoleRetryTimer();
+    this.punchHolePayload = payload;
+    this.punchHoleRetryCount = 0;
+    this.punchHoleRetryTimer = window.setInterval(() => {
+      if (
+        this.closed ||
+        this.activeTransport !== 'none' ||
+        this.relayConnecting ||
+        !this.punchHolePayload ||
+        !this.sigWs ||
+        this.sigWs.readyState !== WebSocket.OPEN
+      ) {
+        this.clearPunchHoleRetryTimer();
+        return;
+      }
+      if (this.punchHoleRetryCount >= 7) {
+        this.clearPunchHoleRetryTimer();
+        return;
+      }
+      this.punchHoleRetryCount += 1;
+      try {
+        this.sigWs.send(this.punchHolePayload);
+        rwcLog.info(
+          this.mode,
+          `Retrying aux PunchHoleRequest #${this.punchHoleRetryCount + 1} (peer=${this.target.id})`,
+        );
+      } catch {
+        this.clearPunchHoleRetryTimer();
+      }
+    }, 3000);
+  }
+
+  private clearPunchHoleRetryTimer(): void {
+    if (this.punchHoleRetryTimer !== null) {
+      window.clearInterval(this.punchHoleRetryTimer);
+      this.punchHoleRetryTimer = null;
+    }
+    this.punchHolePayload = null;
+    this.punchHoleRetryCount = 0;
   }
 
   private async handleSignalingMessage(bytes: Uint8Array): Promise<void> {
@@ -207,6 +254,7 @@ export class RustDeskAuxSession {
       return;
     }
     if (msg.punch_hole_response) {
+      this.clearPunchHoleRetryTimer();
       const resp = msg.punch_hole_response;
       rwcLog.info(this.mode, 'Received aux PunchHoleResponse', {
         failure: resp.failure,
@@ -262,6 +310,7 @@ export class RustDeskAuxSession {
       return;
     }
     if (msg.relay_response) {
+      this.clearPunchHoleRetryTimer();
       const rr = msg.relay_response;
       rwcLog.info(this.mode, 'Received aux RelayResponse', {
         refuse_reason: rr.refuse_reason || undefined,
@@ -319,6 +368,7 @@ export class RustDeskAuxSession {
   }
 
   private triggerWssRelayFallback(): void {
+    this.clearPunchHoleRetryTimer();
     this.clearFallbackTimer();
     this.webrtc?.close();
     this.webrtc = null;
@@ -810,6 +860,7 @@ export class RustDeskAuxSession {
       window.clearTimeout(this.switchReconnectTimer);
       this.switchReconnectTimer = null;
     }
+    this.clearPunchHoleRetryTimer();
     this.clearFallbackTimer();
     this.webrtc?.close();
     try {
