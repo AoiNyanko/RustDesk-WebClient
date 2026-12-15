@@ -3,6 +3,7 @@ import {
   Activity,
   Ban,
   ChevronDown,
+  ChevronUp,
   Clipboard,
   Crosshair,
   Fingerprint,
@@ -20,8 +21,10 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   TerminalSquare,
+  Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   ActiveRouteKind,
@@ -33,6 +36,7 @@ import type {
   ServerConfig,
   SessionMetrics,
   TransportPreference,
+  WindowsSessionsInfo,
 } from '@/types';
 import type { I18nKey } from '@/i18n';
 import { rwcLog } from '@/services/logger';
@@ -131,6 +135,13 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [showHud, setShowHud] = useState(true);
   const [showMenu, setShowMenu] = useState(false);
   const [showAudioDropdown, setShowAudioDropdown] = useState(false);
+  const [pcBarCollapsed, setPcBarCollapsed] = useState(false);
+  const [pcDropdown, setPcDropdown] = useState<'none' | 'display' | 'input'>('none');
+  const [windowsSessions, setWindowsSessions] = useState<WindowsSessionsInfo | null>(null);
+  const selectedWindowsSidRef = useRef<number | undefined>(undefined);
+  const isPcSessionBar =
+    preferences.workspaceLayout === 'classic-pc' ||
+    preferences.workspaceLayout === 'classic-pc-full';
   const [isTouchDevice] = useState<boolean>(() =>
     typeof window !== 'undefined' &&
     Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0),
@@ -317,6 +328,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     setRemoteCursorPos(null);
     setLocalCursorClientPos(null);
     setCursorSource('remote');
+    setWindowsSessions(null);
     activeTouchesRef.current.clear();
 
     const effectiveTarget: ConnectTarget = {
@@ -427,6 +439,20 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         onBlockInputChanged: (blocked) => {
           setBlockInput(blocked);
         },
+        onWindowsSessions: (info) => {
+          setWindowsSessions(info);
+        },
+        onSessionSwitchReconnect: (sid) => {
+          selectedWindowsSidRef.current = sid;
+          setWindowsSessions(null);
+          setConnected(false);
+          setErrorText(null);
+          setRemoteClosedReason(null);
+          setStatusText(`正在切换至 Windows 会话 #${sid} 并自动重连...`);
+          window.setTimeout(() => {
+            setSessionAttempt((n) => n + 1);
+          }, 450);
+        },
         onError: (msg) => {
           setErrorText(msg);
         },
@@ -442,6 +468,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       {
         quality: qualityPref,
         customPolicy,
+        selectedWindowsSid: selectedWindowsSidRef.current,
       },
     );
     sessionRef.current = session;
@@ -823,7 +850,161 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         justifyContent: scaleMode === 'original' ? 'flex-start' : 'center',
       }}
     >
-      <div className="remote-floating-bar" style={{ gap: 6, flexWrap: 'nowrap' }}>
+      {isPcSessionBar ? (
+        <div className={`pc-remote-toolbar-wrap ${pcBarCollapsed ? 'is-collapsed' : ''}`}>
+          {!pcBarCollapsed && (
+            <div className="pc-remote-toolbar">
+              <span
+                className="remote-bar-peer"
+                style={{
+                  whiteSpace: 'nowrap',
+                  maxWidth: 148,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  fontSize: 12.5,
+                }}
+                title={peerHostname}
+              >
+                {peerHostname}
+              </span>
+              <button
+                type="button"
+                className={`status-pill ${
+                  route === 'webrtc-p2p'
+                    ? 'is-webrtc'
+                    : route === 'wss-relay' || route === 'webrtc-relay'
+                      ? 'is-relay'
+                      : ''
+                }`}
+                style={{
+                  whiteSpace: 'nowrap',
+                  border: 'none',
+                  cursor: connected ? 'pointer' : 'default',
+                  flexShrink: 0,
+                  height: 24,
+                  fontSize: 11.5,
+                }}
+                disabled={!connected}
+                title={
+                  connected
+                    ? route === 'wss-relay'
+                      ? `${routeLabel} · 点击切换 ${t.hotSwitchWebRtc}`
+                      : `${routeLabel} · 点击切换 ${t.hotSwitchWss}`
+                    : routeLabel
+                }
+                onClick={() => {
+                  if (connected) {
+                    onHotSwitchTransport(route === 'wss-relay' ? 'webrtc' : 'ws');
+                  }
+                }}
+              >
+                {routeLabel}
+              </button>
+
+              {connected && !keyboardAllowed && (
+                <span className="status-pill is-relay" style={{ whiteSpace: 'nowrap', height: 24, fontSize: 11.5 }}>
+                  {t.viewOnly}
+                </span>
+              )}
+
+              <button
+                type="button"
+                className={`pc-tb-btn ${pcDropdown === 'display' ? 'is-active' : ''}`}
+                title="显示 / 画质 / 编码 / 音频"
+                onClick={() => {
+                  setPcDropdown((d) => (d === 'display' ? 'none' : 'display'));
+                  setShowAudioDropdown(false);
+                }}
+              >
+                <Monitor size={16} />
+              </button>
+
+              <button
+                type="button"
+                className={`pc-tb-btn ${pcDropdown === 'input' ? 'is-active' : ''}`}
+                title="控制 / 剪贴板 / 相对鼠标 / Ctrl+Alt+Del"
+                style={{ position: 'relative' }}
+                onClick={() => setPcDropdown((d) => (d === 'input' ? 'none' : 'input'))}
+              >
+                <Keyboard size={16} />
+                {unreadClip && (
+                  <span
+                    style={{
+                      position: 'absolute',
+                      top: 3,
+                      right: 3,
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: '#fbbf24',
+                    }}
+                  />
+                )}
+              </button>
+
+              <button
+                type="button"
+                className={`pc-tb-btn ${showFiles ? 'is-active' : ''}`}
+                title="文件传输"
+                onClick={() => {
+                  setShowFiles((v) => !v);
+                  setPcDropdown('none');
+                }}
+              >
+                <FolderOpen size={15} />
+              </button>
+
+              {peerSupportsTerminal && (
+                <button
+                  type="button"
+                  className={`pc-tb-btn ${terminalOpen ? 'is-active' : ''}`}
+                  title="Web 终端（多窗口，不改地址栏 Hash）"
+                  onClick={() => {
+                    setTerminalOpen(true);
+                    setTerminalSpawnNonce((n) => n + 1);
+                    setPcDropdown('none');
+                  }}
+                >
+                  <TerminalSquare size={15} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="pc-tb-btn"
+                title={isFullscreen ? '退出全屏' : '全屏'}
+                onClick={handleToggleFullscreen}
+              >
+                {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
+
+              <button
+                type="button"
+                className="pc-tb-btn pc-tb-btn-danger"
+                title={t.disconnect}
+                onClick={() => {
+                  sessionRef.current?.close('Disconnected by user', false);
+                  onExit();
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="pc-tb-handle"
+            title={pcBarCollapsed ? '展开连接栏' : '收起连接栏'}
+            onClick={() => {
+              setPcBarCollapsed((v) => !v);
+              setPcDropdown('none');
+            }}
+          >
+            {pcBarCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+          </button>
+        </div>
+      ) : (
+        <div className="remote-floating-bar" style={{ gap: 6, flexWrap: 'nowrap' }}>
         <span
           className="remote-bar-peer"
           style={{ whiteSpace: 'nowrap', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}
@@ -1134,12 +1315,124 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           <span>{t.disconnect}</span>
         </button>
       </div>
+      )}
 
-      {showMenu && (
+      {isPcSessionBar && pcDropdown === 'input' && (
         <div
           className="remote-menu-popover"
           style={{
-            top: 70,
+            top: 52,
+            left: '50%',
+            right: 'auto',
+            transform: 'translateX(-50%)',
+            width: 280,
+            minWidth: 280,
+          }}
+        >
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--md-text-2)' }}>控制与输入</div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="gem-chip"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setShowClipboard(true);
+                  setUnreadClip(false);
+                  setPcDropdown('none');
+                }}
+              >
+                <Clipboard size={12} />
+                <span>{t.clipboardTitle}{unreadClip ? ' · 新' : ''}</span>
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${pointerLocked ? 'is-active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setPcDropdown('none');
+                  if (pointerLocked) {
+                    document.exitPointerLock?.();
+                  } else {
+                    canvasRef.current?.focus();
+                    void (canvasRef.current as any)?.requestPointerLock?.();
+                  }
+                }}
+              >
+                <Crosshair size={12} />
+                <span>相对鼠标</span>
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${blockInput ? 'is-active' : ''}`}
+                style={{
+                  height: 28,
+                  padding: '0 10px',
+                  fontSize: 12,
+                  ...(blockInput ? { background: 'rgba(242,139,130,0.22)', color: '#f28b82' } : {}),
+                }}
+                onClick={() => {
+                  const next = !blockInput;
+                  setBlockInput(next);
+                  sessionRef.current?.setBlockInput(next);
+                }}
+              >
+                <Ban size={12} />
+                <span>{blockInput ? '解除阻止输入' : '阻止输入'}</span>
+              </button>
+              <button
+                type="button"
+                className="gem-chip"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  sessionRef.current?.sendCtrlAltDel();
+                  setPcDropdown('none');
+                }}
+              >
+                <ShieldAlert size={12} />
+                <span>Ctrl+Alt+Del</span>
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${touchMode === 'native' ? 'is-active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setTouchMode((m) =>
+                    m === 'native'
+                      ? 'trackpad'
+                      : m === 'direct' && peerSupportsMultiTouch
+                        ? 'native'
+                        : 'direct',
+                  );
+                }}
+              >
+                <Hand size={12} />
+                <span>
+                  {touchMode === 'native' ? '原生触控' : touchMode === 'direct' ? '直触' : '触控板'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="gem-chip"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setPcDropdown('none');
+                  imeInputRef.current?.focus();
+                }}
+              >
+                <Keyboard size={12} />
+                <span>软键盘 / IME</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {((!isPcSessionBar && showMenu) || (isPcSessionBar && pcDropdown === 'display')) && (
+        <div
+          className="remote-menu-popover"
+          style={{
+            top: isPcSessionBar ? 52 : 70,
             left: '50%',
             right: 'auto',
             transform: 'translateX(-50%)',
@@ -1148,6 +1441,25 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {isPcSessionBar && displays.length > 1 && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <span style={{ fontSize: 11.5, color: 'var(--md-text-2)' }}>显示器:</span>
+                {displays.map((d, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    className={`gem-chip ${currentDisplay === idx ? 'is-active' : ''}`}
+                    style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                    onClick={() => {
+                      setCurrentDisplay(idx);
+                      sessionRef.current?.switchDisplay(idx);
+                    }}
+                  >
+                    #{idx + 1} ({d.width}×{d.height})
+                  </button>
+                ))}
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {(['auto', 'av1', 'h265', 'h264', 'vp9'] as CodecPreference[]).map((c) => (
                 <button
@@ -1599,50 +1911,84 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 <MousePointer2 size={12} />
                 <span>远程光标</span>
               </button>
-              <button
-                type="button"
-                className={`gem-chip ${pointerLocked ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => {
-                  setShowMenu(false);
-                  if (pointerLocked) {
-                    document.exitPointerLock?.();
-                  } else {
-                    canvasRef.current?.focus();
-                    void (canvasRef.current as any)?.requestPointerLock?.();
-                  }
-                }}
-              >
-                <Crosshair size={12} />
-                <span>相对鼠标</span>
-              </button>
-              <button
-                type="button"
-                className={`gem-chip ${blockInput ? 'is-active' : ''}`}
-                style={{
-                  height: 28,
-                  padding: '0 10px',
-                  fontSize: 12,
-                  ...(blockInput ? { background: 'rgba(242,139,130,0.22)', color: '#f28b82' } : {}),
-                }}
-                onClick={() => {
-                  const next = !blockInput;
-                  setBlockInput(next);
-                  sessionRef.current?.setBlockInput(next);
-                }}
-              >
-                <Ban size={12} />
-                <span>{blockInput ? '解除阻止输入' : '阻止输入'}</span>
-              </button>
-              <button
-                type="button"
-                className="gem-chip"
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => sessionRef.current?.sendCtrlAltDel()}
-              >
-                <ShieldAlert size={12} />
-                <span>Ctrl+Alt+Del</span>
-              </button>
+              {!isPcSessionBar && (
+                <>
+                  <button
+                    type="button"
+                    className={`gem-chip ${pointerLocked ? 'is-active' : ''}`}
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => {
+                      setShowMenu(false);
+                      if (pointerLocked) {
+                        document.exitPointerLock?.();
+                      } else {
+                        canvasRef.current?.focus();
+                        void (canvasRef.current as any)?.requestPointerLock?.();
+                      }
+                    }}
+                  >
+                    <Crosshair size={12} />
+                    <span>相对鼠标</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gem-chip ${blockInput ? 'is-active' : ''}`}
+                    style={{
+                      height: 28,
+                      padding: '0 10px',
+                      fontSize: 12,
+                      ...(blockInput ? { background: 'rgba(242,139,130,0.22)', color: '#f28b82' } : {}),
+                    }}
+                    onClick={() => {
+                      const next = !blockInput;
+                      setBlockInput(next);
+                      sessionRef.current?.setBlockInput(next);
+                    }}
+                  >
+                    <Ban size={12} />
+                    <span>{blockInput ? '解除阻止输入' : '阻止输入'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gem-chip"
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => sessionRef.current?.sendCtrlAltDel()}
+                  >
+                    <ShieldAlert size={12} />
+                    <span>Ctrl+Alt+Del</span>
+                  </button>
+                </>
+              )}
+              {isPcSessionBar && (
+                <>
+                  <button
+                    type="button"
+                    className={`gem-chip ${showHud ? 'is-active' : ''}`}
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => setShowHud((v) => !v)}
+                  >
+                    <Activity size={12} />
+                    <span>质量监测</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gem-chip ${muted ? 'is-active' : ''}`}
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => {
+                      sessionRef.current?.unlockAudio();
+                      setMuted((m) => {
+                        const next = !m;
+                        sessionRef.current?.setAudioMuted(next);
+                        sessionRef.current?.setHostAudioDisabled(next);
+                        return next;
+                      });
+                    }}
+                  >
+                    {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                    <span>{muted ? '已静音' : '静音'}</span>
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="gem-chip"
@@ -1652,66 +1998,70 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 <RefreshCw size={12} />
                 <span>刷新画面</span>
               </button>
-              <button
-                type="button"
-                className={`gem-chip ${showFiles ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => {
-                  setShowFiles((v) => !v);
-                  setShowMenu(false);
-                }}
-              >
-                <FolderOpen size={12} />
-                <span>文件传输</span>
-              </button>
-              {peerSupportsTerminal && (
-                <button
-                  type="button"
-                  className={`gem-chip ${terminalOpen ? 'is-active' : ''}`}
-                  style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                  onClick={() => {
-                    setTerminalOpen(true);
-                    setTerminalSpawnNonce((n) => n + 1);
-                    setShowMenu(false);
-                  }}
-                >
-                  <TerminalSquare size={12} />
-                  <span>Web 终端</span>
-                </button>
-              )}
-              {!isTouchDevice && (
+              {!isPcSessionBar && (
                 <>
                   <button
                     type="button"
-                    className={`gem-chip ${touchMode === 'native' ? 'is-active' : ''}`}
+                    className={`gem-chip ${showFiles ? 'is-active' : ''}`}
                     style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                     onClick={() => {
-                      setTouchMode((m) =>
-                        m === 'native'
-                          ? 'trackpad'
-                          : m === 'direct' && peerSupportsMultiTouch
-                            ? 'native'
-                            : 'direct',
-                      );
-                    }}
-                  >
-                    <Hand size={12} />
-                    <span>
-                      {touchMode === 'native' ? '原生触控' : touchMode === 'direct' ? '直触' : '触控板'}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="gem-chip"
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => {
+                      setShowFiles((v) => !v);
                       setShowMenu(false);
-                      imeInputRef.current?.focus();
                     }}
                   >
-                    <Keyboard size={12} />
-                    <span>软键盘</span>
+                    <FolderOpen size={12} />
+                    <span>文件传输</span>
                   </button>
+                  {peerSupportsTerminal && (
+                    <button
+                      type="button"
+                      className={`gem-chip ${terminalOpen ? 'is-active' : ''}`}
+                      style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                      onClick={() => {
+                        setTerminalOpen(true);
+                        setTerminalSpawnNonce((n) => n + 1);
+                        setShowMenu(false);
+                      }}
+                    >
+                      <TerminalSquare size={12} />
+                      <span>Web 终端</span>
+                    </button>
+                  )}
+                  {!isTouchDevice && (
+                    <>
+                      <button
+                        type="button"
+                        className={`gem-chip ${touchMode === 'native' ? 'is-active' : ''}`}
+                        style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                        onClick={() => {
+                          setTouchMode((m) =>
+                            m === 'native'
+                              ? 'trackpad'
+                              : m === 'direct' && peerSupportsMultiTouch
+                                ? 'native'
+                                : 'direct',
+                          );
+                        }}
+                      >
+                        <Hand size={12} />
+                        <span>
+                          {touchMode === 'native' ? '原生触控' : touchMode === 'direct' ? '直触' : '触控板'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="gem-chip"
+                        style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                        onClick={() => {
+                          setShowMenu(false);
+                          imeInputRef.current?.focus();
+                        }}
+                      >
+                        <Keyboard size={12} />
+                        <span>软键盘</span>
+                      </button>
+                    </>
+                  )}
                 </>
               )}
             </div>
@@ -1964,6 +2314,68 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         </div>
       )}
 
+      {windowsSessions && (
+        <div className="dialog-backdrop" style={{ zIndex: 550 }}>
+          <div className="dialog-card" style={{ maxWidth: 420 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <Users size={18} color="var(--md-primary)" />
+              <h2 style={{ margin: 0 }}>选择 Windows 会话</h2>
+            </div>
+            <p className="dialog-sub">
+              检测到被控端存在多个活动 Windows 会话，请选择要连接的桌面会话：
+            </p>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+              {windowsSessions.sessions.map((s) => {
+                const isCur = s.sid === windowsSessions.currentSid;
+                return (
+                  <button
+                    key={s.sid}
+                    type="button"
+                    className="gem-chip"
+                    style={{
+                      width: '100%',
+                      height: 44,
+                      padding: '0 14px',
+                      justifyContent: 'space-between',
+                      borderRadius: 12,
+                      fontSize: 13.5,
+                    }}
+                    onClick={() => {
+                      selectedWindowsSidRef.current = s.sid;
+                      setWindowsSessions(null);
+                      sessionRef.current?.selectWindowsSession(s.sid);
+                    }}
+                  >
+                    <span style={{ fontWeight: 500 }}>{s.name || `Session ${s.sid}`}</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--md-text-3)' }}>
+                      {isCur && (
+                        <span className="status-pill is-webrtc" style={{ height: 20, fontSize: 11 }}>
+                          当前会话
+                        </span>
+                      )}
+                      <span>SID {s.sid}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => {
+                  setWindowsSessions(null);
+                  sessionRef.current?.close('', false);
+                  onExit();
+                }}
+              >
+                {t.cancel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showClipboard && (
         <KvmClipboardDialog
           t={t}
@@ -2044,6 +2456,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         authToken={authToken}
         clientDisplayName={clientDisplayName}
         password={sessionPassword}
+        selectedWindowsSid={selectedWindowsSidRef.current}
         onClose={() => setShowFiles(false)}
       />
 

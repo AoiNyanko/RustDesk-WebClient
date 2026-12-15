@@ -2,7 +2,17 @@ export type ThemeMode = 'dark' | 'light';
 
 export type NavTab = 'connect' | 'online' | 'addressbook' | 'settings';
 
-export type WorkspaceLayout = 'modern' | 'classic-pc';
+export type WorkspaceLayout = 'modern' | 'classic-pc' | 'classic-pc-full';
+
+export interface WindowsSessionItem {
+  sid: number;
+  name: string;
+}
+
+export interface WindowsSessionsInfo {
+  sessions: WindowsSessionItem[];
+  currentSid: number;
+}
 
 export type TransportPreference = 'auto' | 'webrtc' | 'ws';
 
@@ -53,6 +63,7 @@ export interface PeerItem {
 export interface HistoryEntry {
   id: string;
   alias?: string;
+  comment?: string;
   hostname?: string;
   username?: string;
   platform?: string;

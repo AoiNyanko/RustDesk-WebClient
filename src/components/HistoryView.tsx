@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Monitor,
   MoreVertical,
+  Pencil,
   Shield,
   TerminalSquare,
   Trash2,
@@ -16,16 +17,23 @@ import type { I18nKey } from '@/i18n';
 export interface HistoryCardsProps {
   t: Record<I18nKey, string>;
   entries: HistoryEntry[];
-  /** 0 = hidden, -1 = all, positive integer = cap visible count unless expanded */
-  limit?: number;
   onlineStates?: Record<string, boolean>;
-  compact?: boolean;
-  onLimitChange?: (next: number) => void;
   onConnect: (id: string, alias?: string) => void;
   onOpenFileTransfer: (entry: HistoryEntry) => void;
   onOpenTerminal: (entry: HistoryEntry, admin: boolean) => void;
+  onUpdateComment: (id: string, comment: string) => void;
   onRemove: (id: string) => void;
   onClearAll: () => void;
+}
+
+export function getHistoryComment(item: HistoryEntry): string {
+  const explicit = (item.comment || '').trim();
+  if (explicit) return explicit;
+  const alias = (item.alias || '').trim();
+  if (alias && alias !== item.id && alias !== (item.hostname || '').trim()) {
+    return alias;
+  }
+  return '';
 }
 
 function formatTime(ts: number): string {
@@ -46,8 +54,9 @@ function formatPrimaryTitle(item: HistoryEntry): string {
   const host = (item.hostname || '').trim();
   if (user && host) return `${user}@${host}`;
   if (host) return host;
-  if (item.alias && item.alias.trim()) return item.alias.trim();
   if (user) return user;
+  const comment = getHistoryComment(item);
+  if (comment) return comment;
   return item.id;
 }
 
@@ -158,18 +167,17 @@ interface PortalMenuState {
 export const HistoryView: React.FC<HistoryCardsProps> = ({
   t,
   entries,
-  limit = 5,
   onlineStates = {},
-  compact = false,
-  onLimitChange,
   onConnect,
   onOpenFileTransfer,
   onOpenTerminal,
+  onUpdateComment,
   onRemove,
   onClearAll,
 }) => {
-  const [expandedAll, setExpandedAll] = useState(false);
   const [menuState, setMenuState] = useState<PortalMenuState | null>(null);
+  const [editingEntry, setEditingEntry] = useState<HistoryEntry | null>(null);
+  const [commentDraft, setCommentDraft] = useState('');
 
   useEffect(() => {
     if (!menuState) return;
@@ -184,16 +192,10 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
     };
   }, [menuState]);
 
-  if (limit === 0) return null;
-
-  const effectiveLimit = expandedAll || limit < 0 ? entries.length : limit;
-  const visibleEntries = entries.slice(0, effectiveLimit);
-  const hasMore = entries.length > visibleEntries.length;
-
   const openMenuAt = (entry: HistoryEntry, button: HTMLElement) => {
     const rect = button.getBoundingClientRect();
     const menuW = 176;
-    const menuH = 212;
+    const menuH = 248;
     const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
     const openUp = rect.bottom + menuH + 12 > window.innerHeight;
     const top = openUp ? Math.max(8, rect.top - menuH - 4) : rect.bottom + 4;
@@ -201,7 +203,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
   };
 
   return (
-    <section className={`history-section ${compact ? 'is-compact' : ''}`}>
+    <section className="history-section">
       <div className="page-header" style={{ marginBottom: 12 }}>
         <div className="page-title-group" style={{ flexWrap: 'wrap' }}>
           <h3 style={{ margin: 0, fontSize: 16, fontWeight: 520 }}>{t.recentLocal}</h3>
@@ -212,35 +214,6 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
         </div>
 
         <div className="page-tools">
-          {onLimitChange && (
-            <select
-              value={limit}
-              onChange={(e) => {
-                setExpandedAll(false);
-                onLimitChange(Number(e.target.value));
-              }}
-              title="显示最近连接数量"
-              style={{
-                height: 30,
-                padding: '0 10px',
-                borderRadius: 9999,
-                border: '1px solid var(--md-card-outline)',
-                background: 'var(--md-surface)',
-                color: 'var(--md-text)',
-                fontSize: 12,
-                outline: 'none',
-              }}
-            >
-              <option value={5}>最近 5 个</option>
-              {[6, 8, 10, 12, 15, 18].map((n) => (
-                <option key={n} value={n}>
-                  最近 {n} 个
-                </option>
-              ))}
-              <option value={-1}>显示全部</option>
-              <option value={0}>不显示</option>
-            </select>
-          )}
           {entries.length > 0 && (
             <button
               type="button"
@@ -262,113 +235,116 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
           <p style={{ fontSize: 13 }}>{t.noHistoryHint}</p>
         </div>
       ) : (
-        <>
-          <div className={`peer-grid ${compact ? 'is-compact-grid' : ''}`}>
-            {visibleEntries.map((item) => {
-              const primaryTitle = formatPrimaryTitle(item);
-              const online = item.id in onlineStates ? onlineStates[item.id] : undefined;
+        <div className="peer-grid">
+          {entries.map((item) => {
+            const primaryTitle = formatPrimaryTitle(item);
+            const comment = getHistoryComment(item);
+            const online = item.id in onlineStates ? onlineStates[item.id] : undefined;
 
-              return (
-                <div
-                  key={item.id}
-                  className="peer-card"
-                  style={{ cursor: 'pointer' }}
-                  onDoubleClick={() => onConnect(item.id, item.alias || item.hostname)}
-                >
-                  <div className="peer-card-top" style={{ alignItems: 'center', gap: 10 }}>
-                    <OsPlatformBadge platform={item.platform} online={online} />
-                    <div className="peer-card-title" style={{ minWidth: 0, flex: 1 }}>
-                      <div
-                        className="peer-name"
-                        title={primaryTitle}
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {primaryTitle}
-                      </div>
-                      <div
-                        className="peer-id"
-                        title={item.id}
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {item.id}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="更多操作"
-                      style={{ flexShrink: 0 }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openMenuAt(item, e.currentTarget);
+            return (
+              <div
+                key={item.id}
+                className="peer-card"
+                style={{ cursor: 'pointer' }}
+                onDoubleClick={() => onConnect(item.id, comment || item.hostname)}
+              >
+                <div className="peer-card-top" style={{ alignItems: 'center', gap: 10 }}>
+                  <OsPlatformBadge platform={item.platform} online={online} />
+                  <div className="peer-card-title" style={{ minWidth: 0, flex: 1 }}>
+                    <div
+                      className="peer-name"
+                      title={primaryTitle}
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
                       }}
                     >
-                      <MoreVertical size={16} />
-                    </button>
-                  </div>
-
-                  <div className="peer-meta" style={{ alignItems: 'center' }}>
-                    <span>{`${t.lastConnected} ${formatTime(item.lastConnectedAt)}`}</span>
-                    <span>{`${item.connectCount} ${t.connectCount}`}</span>
-                  </div>
-
-                  <div
-                    className="peer-card-actions"
-                    style={{ justifyContent: 'space-between', alignItems: 'center' }}
-                  >
-                    <div>
-                      {item.lastRoute && (
-                        <span
-                          className={`status-pill ${
-                            item.lastRoute === 'webrtc-p2p'
-                              ? 'is-webrtc'
-                              : item.lastRoute === 'wss-relay'
-                                ? 'is-relay'
-                                : ''
-                          }`}
-                        >
-                          {item.lastRoute === 'webrtc-p2p'
-                            ? 'WebRTC P2P'
-                            : item.lastRoute === 'wss-relay'
-                              ? 'WSS Relay'
-                              : item.lastRoute}
-                        </span>
+                      {primaryTitle}
+                    </div>
+                    <div
+                      className="peer-id"
+                      title={comment ? `${comment} · ${item.id}` : item.id}
+                      style={{
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {comment ? (
+                        <>
+                          <span
+                            style={{
+                              fontFamily: 'var(--md-font-sans)',
+                              fontWeight: 500,
+                              color: 'var(--md-text-2)',
+                            }}
+                          >
+                            {comment}
+                          </span>
+                          <span style={{ opacity: 0.6 }}>{' · '}</span>
+                          <span>{item.id}</span>
+                        </>
+                      ) : (
+                        item.id
                       )}
                     </div>
-                    <button
-                      type="button"
-                      className="btn-primary"
-                      style={{ height: 30, padding: '0 13px', fontSize: 12.5 }}
-                      onClick={() => onConnect(item.id, item.alias || item.hostname)}
-                    >
-                      {t.reconnect}
-                    </button>
                   </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="更多操作"
+                    style={{ flexShrink: 0 }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openMenuAt(item, e.currentTarget);
+                    }}
+                  >
+                    <MoreVertical size={16} />
+                  </button>
                 </div>
-              );
-            })}
-          </div>
 
-          {hasMore && (
-            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 12 }}>
-              <button
-                type="button"
-                className="gem-chip"
-                onClick={() => setExpandedAll(true)}
-              >
-                展开全部历史（共 {entries.length} 条）
-              </button>
-            </div>
-          )}
-        </>
+                <div className="peer-meta" style={{ alignItems: 'center' }}>
+                  <span>{`${t.lastConnected} ${formatTime(item.lastConnectedAt)}`}</span>
+                  <span>{`${item.connectCount} ${t.connectCount}`}</span>
+                </div>
+
+                <div
+                  className="peer-card-actions"
+                  style={{ justifyContent: 'space-between', alignItems: 'center' }}
+                >
+                  <div>
+                    {item.lastRoute && (
+                      <span
+                        className={`status-pill ${
+                          item.lastRoute === 'webrtc-p2p'
+                            ? 'is-webrtc'
+                            : item.lastRoute === 'wss-relay'
+                              ? 'is-relay'
+                              : ''
+                        }`}
+                      >
+                        {item.lastRoute === 'webrtc-p2p'
+                          ? 'WebRTC P2P'
+                          : item.lastRoute === 'wss-relay'
+                            ? 'WSS Relay'
+                            : item.lastRoute}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ height: 30, padding: '0 13px', fontSize: 12.5 }}
+                    onClick={() => onConnect(item.id, comment || item.hostname)}
+                  >
+                    {t.reconnect}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {menuState &&
@@ -441,6 +417,19 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               <Shield size={14} />
               <span>终端 (Admin)</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                const entry = menuState.entry;
+                setMenuState(null);
+                setEditingEntry(entry);
+                setCommentDraft(getHistoryComment(entry));
+              }}
+              style={menuItemStyle}
+            >
+              <Pencil size={14} />
+              <span>编辑备注</span>
+            </button>
             <div
               style={{
                 height: 1,
@@ -463,6 +452,47 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
           </div>,
           document.body,
         )}
+
+      {editingEntry && (
+        <div className="dialog-backdrop" onClick={() => setEditingEntry(null)}>
+          <form
+            className="dialog-card"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              onUpdateComment(editingEntry.id, commentDraft);
+              setEditingEntry(null);
+            }}
+          >
+            <h2>编辑设备备注</h2>
+            <p className="dialog-sub">
+              {formatPrimaryTitle(editingEntry)} ({editingEntry.id})
+            </p>
+            <div className="field-group">
+              <label>备注名称（留空则清除备注）</label>
+              <input
+                type="text"
+                value={commentDraft}
+                onChange={(e) => setCommentDraft(e.target.value)}
+                placeholder="例如：家里台式机 / 客厅媒体机"
+                autoFocus
+              />
+            </div>
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setEditingEntry(null)}
+              >
+                {t.cancel}
+              </button>
+              <button type="submit" className="btn-primary">
+                保存备注
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </section>
   );
 };

@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { ConnectTarget, ServerConfig } from '@/types';
+import type { ConnectTarget, ServerConfig, WindowsSessionsInfo } from '@/types';
 import { type RemoteFileEntry, RustDeskAuxSession } from '@/protocol/auxSession';
 
 interface FileTransferPanelProps {
@@ -24,6 +24,7 @@ interface FileTransferPanelProps {
   authToken: string;
   clientDisplayName: string;
   password: string;
+  selectedWindowsSid?: number;
   onClose: () => void;
 }
 
@@ -102,9 +103,13 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
   authToken,
   clientDisplayName,
   password,
+  selectedWindowsSid,
   onClose,
 }) => {
   const auxRef = useRef<RustDeskAuxSession | null>(null);
+  const selectedSidRef = useRef<number | undefined>(selectedWindowsSid);
+  const [auxAttempt, setAuxAttempt] = useState(0);
+  const [windowsSessions, setWindowsSessions] = useState<WindowsSessionsInfo | null>(null);
   const jobIdRef = useRef(1);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeDownloadRef = useRef<{
@@ -145,6 +150,10 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
     setStatus('connecting');
     setErrorMsg(null);
     setTransferMsg(null);
+    setWindowsSessions(null);
+    if (selectedWindowsSid !== undefined && selectedSidRef.current === undefined) {
+      selectedSidRef.current = selectedWindowsSid;
+    }
     const aux = new RustDeskAuxSession(
       'file',
       target,
@@ -153,7 +162,17 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
       clientDisplayName,
       password,
       {
+        onWindowsSessions: (info) => {
+          setWindowsSessions(info);
+        },
+        onSessionSwitchReconnect: (sid) => {
+          selectedSidRef.current = sid;
+          setWindowsSessions(null);
+          setStatus('connecting');
+          window.setTimeout(() => setAuxAttempt((n) => n + 1), 450);
+        },
         onAuthenticated: () => {
+          setWindowsSessions(null);
           setStatus('ready');
           setLoading(true);
           aux.readDir('', true);
@@ -230,6 +249,8 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           setLoading(false);
         },
       },
+      undefined,
+      selectedSidRef.current,
     );
     auxRef.current = aux;
     void aux.start();
@@ -238,7 +259,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
       aux.close();
       auxRef.current = null;
     };
-  }, [open, target, serverConfig, authToken, clientDisplayName, password]);
+  }, [open, target, serverConfig, authToken, clientDisplayName, password, auxAttempt, selectedWindowsSid]);
 
   const handleDownload = (entry: RemoteFileEntry) => {
     if (!auxRef.current || activeDownloadRef.current) return;
@@ -588,6 +609,43 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           }}
         >
           {errorMsg || transferMsg}
+        </div>
+      )}
+
+      {windowsSessions && (
+        <div
+          style={{
+            padding: '12px 14px',
+            background: 'var(--md-surface-container)',
+            borderBottom: '1px solid var(--md-line)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+            检测到多个 Windows 会话，请选择目标会话：
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {windowsSessions.sessions.map((s) => (
+              <button
+                key={s.sid}
+                type="button"
+                className="gem-chip"
+                style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  selectedSidRef.current = s.sid;
+                  setWindowsSessions(null);
+                  auxRef.current?.selectWindowsSession(s.sid);
+                }}
+              >
+                <span>{s.name || `Session ${s.sid}`}</span>
+                <span style={{ opacity: 0.65 }}>
+                  (SID {s.sid}{s.sid === windowsSessions.currentSid ? ' · 当前' : ''})
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       )}
 

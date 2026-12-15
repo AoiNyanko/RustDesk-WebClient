@@ -1,5 +1,5 @@
 import { decompress as zstdDecompress } from 'fzstd';
-import type { ConnectTarget, ServerConfig } from '@/types';
+import type { ConnectTarget, ServerConfig, WindowsSessionsInfo } from '@/types';
 import { buildWsUrl } from '@/services/config';
 import { rwcLog } from '@/services/logger';
 import {
@@ -32,6 +32,8 @@ export interface AuxSessionCallbacks {
   onAuthenticated?: () => void;
   onError?: (err: string) => void;
   onClosed?: (reason: string) => void;
+  onWindowsSessions?: (info: WindowsSessionsInfo) => void;
+  onSessionSwitchReconnect?: (sid: number) => void;
   // Terminal events
   onTerminalOpened?: (terminalId: number, success: boolean, message: string, pid: number) => void;
   onTerminalData?: (terminalId: number, data: Uint8Array) => void;
@@ -66,6 +68,9 @@ export class RustDeskAuxSession {
   private closed = false;
   private mediaRxQueue: Promise<void> = Promise.resolve();
   private pendingMessages: Record<string, any>[] = [];
+  private pendingWindowsSessions: WindowsSessionsInfo | null = null;
+  private switchingToSid: number | null = null;
+  private switchReconnectTimer: number | null = null;
 
   constructor(
     private readonly mode: AuxSessionMode,
@@ -76,6 +81,7 @@ export class RustDeskAuxSession {
     private readonly password: string,
     private readonly callbacks: AuxSessionCallbacks,
     private readonly osLogin?: { username: string; password: string },
+    private selectedWindowsSid?: number,
   ) {}
 
   async start(): Promise<void> {
@@ -407,7 +413,35 @@ export class RustDeskAuxSession {
         return;
       }
       if (lr.peer_info) {
+        const pi = lr.peer_info;
         this.authenticated = true;
+        const rawWinSessions = Array.isArray(pi.windows_sessions?.sessions)
+          ? pi.windows_sessions.sessions
+              .map((s: any) => ({
+                sid: Number(s?.sid ?? 0),
+                name: String(s?.name || `Session ${s?.sid ?? 0}`),
+              }))
+              .filter((s: { sid: number; name: string }) => Number.isFinite(s.sid))
+          : [];
+        const currentWinSid = Number(pi.windows_sessions?.current_sid ?? 0);
+        if (rawWinSessions.length > 0) {
+          this.pendingWindowsSessions = {
+            sessions: rawWinSessions,
+            currentSid: currentWinSid,
+          };
+          if (this.selectedWindowsSid !== undefined && this.selectedWindowsSid === currentWinSid) {
+            this.pendingWindowsSessions = null;
+            this.sendRaw({ misc: { selected_sid: currentWinSid } });
+          } else if (this.callbacks.onWindowsSessions) {
+            this.callbacks.onStatus?.('等待选择 Windows 会话...');
+            this.callbacks.onWindowsSessions(this.pendingWindowsSessions);
+            return;
+          } else {
+            // Default to current session if caller does not present a picker (e.g. terminal)
+            this.pendingWindowsSessions = null;
+            this.sendRaw({ misc: { selected_sid: currentWinSid } });
+          }
+        }
         this.callbacks.onStatus?.('已连接');
         this.callbacks.onAuthenticated?.();
         const queued = this.pendingMessages.splice(0);
@@ -644,6 +678,33 @@ export class RustDeskAuxSession {
     });
   }
 
+  selectWindowsSession(sid: number): void {
+    if (!this.authenticated || this.closed) return;
+    this.selectedWindowsSid = sid;
+    const currentSid = this.pendingWindowsSessions?.currentSid;
+    this.sendRaw({ misc: { selected_sid: sid } });
+    this.pendingWindowsSessions = null;
+    if (currentSid === undefined || sid === currentSid) {
+      this.callbacks.onStatus?.('已连接');
+      this.callbacks.onAuthenticated?.();
+      const queued = this.pendingMessages.splice(0);
+      for (const q of queued) {
+        this.sendRaw(q);
+      }
+      return;
+    }
+    this.switchingToSid = sid;
+    this.callbacks.onStatus?.(`正在切换到 Windows 会话 #${sid}...`);
+    if (this.switchReconnectTimer !== null) {
+      window.clearTimeout(this.switchReconnectTimer);
+    }
+    this.switchReconnectTimer = window.setTimeout(() => {
+      if (!this.closed && this.switchingToSid === sid) {
+        this.close(`切换到 Windows 会话 #${sid}`);
+      }
+    }, 2500);
+  }
+
   private fail(message: string): void {
     rwcLog.error(this.mode, `Aux session failed: ${message}`);
     this.callbacks.onError?.(message);
@@ -653,6 +714,12 @@ export class RustDeskAuxSession {
   close(reason = '会话已关闭'): void {
     if (this.closed) return;
     this.closed = true;
+    const switchTargetSid = this.switchingToSid;
+    this.switchingToSid = null;
+    if (this.switchReconnectTimer !== null) {
+      window.clearTimeout(this.switchReconnectTimer);
+      this.switchReconnectTimer = null;
+    }
     this.clearFallbackTimer();
     this.webrtc?.close();
     try {
@@ -661,6 +728,10 @@ export class RustDeskAuxSession {
     try {
       this.relayWs?.close();
     } catch {}
+    if (switchTargetSid !== null && this.callbacks.onSessionSwitchReconnect) {
+      this.callbacks.onSessionSwitchReconnect(switchTargetSid);
+      return;
+    }
     this.callbacks.onClosed?.(reason);
   }
 }

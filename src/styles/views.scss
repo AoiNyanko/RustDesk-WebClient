@@ -73,6 +73,14 @@
   gap: 8px;
 }
 
+.hero-quick-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
 .hero-recent-card {
   width: 100%;
   text-align: left;
@@ -162,7 +170,7 @@
 
 .peer-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 14px;
 }
 
@@ -354,8 +362,10 @@
 
 :root[data-theme='light'] {
   .remote-floating-bar {
-    background: rgba(255, 255, 255, 0.92);
-    border-color: rgba(15, 23, 42, 0.12);
+    background: rgba(255, 255, 255, 0.72);
+    border-color: rgba(255, 255, 255, 0.62);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
     box-shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
     color: var(--md-text);
 
@@ -363,28 +373,135 @@
       color: var(--md-text-2);
 
       &:hover {
-        background: var(--md-surface-container-high);
+        background: rgba(15, 23, 42, 0.08);
         color: var(--md-text);
       }
     }
   }
 
   .remote-hud {
-    background: rgba(255, 255, 255, 0.9);
-    border-color: rgba(15, 23, 42, 0.12);
-    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
-    color: var(--md-text);
+    background: rgba(255, 255, 255, 0.58);
+    border-color: rgba(255, 255, 255, 0.55);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
+    color: #111827;
 
     .hud-row span:first-child {
-      color: var(--md-text-3);
+      color: #374151;
     }
   }
 
   .remote-menu-popover {
-    background: rgba(255, 255, 255, 0.96);
-    border-color: rgba(15, 23, 42, 0.12);
-    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+    background: rgba(255, 255, 255, 0.88);
+    border-color: rgba(255, 255, 255, 0.65);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
     color: var(--md-text);
+  }
+}
+
+// ============================================================================
+// RustDesk PC-Style Top Hanging Connection Toolbar (classic-pc / classic-pc-full)
+// ============================================================================
+.pc-remote-toolbar-wrap {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  z-index: 92;
+  max-width: calc(100vw - 16px);
+}
+
+.pc-remote-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 0 0 12px 12px;
+  background: rgba(28, 30, 34, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: none;
+  backdrop-filter: blur(14px);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+  color: #f1f5f9;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.pc-tb-btn {
+  width: 32px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: #2563eb;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: filter 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
+
+  &:hover {
+    filter: brightness(1.1);
+  }
+
+  &.is-active {
+    background: #1d4ed8;
+    box-shadow: 0 0 0 2px rgba(147, 197, 253, 0.75);
+  }
+}
+
+.pc-tb-btn-danger {
+  background: #ef4444;
+
+  &:hover {
+    filter: brightness(1.08);
+  }
+}
+
+.pc-tb-handle {
+  width: 44px;
+  height: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: none;
+  border-radius: 0 0 8px 8px;
+  background: rgba(28, 30, 34, 0.86);
+  color: #cbd5e1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+
+  &:hover {
+    color: #ffffff;
+  }
+}
+
+:root[data-theme='light'] {
+  .pc-remote-toolbar {
+    background: rgba(255, 255, 255, 0.84);
+    border-color: rgba(15, 23, 42, 0.14);
+    backdrop-filter: blur(18px) saturate(160%);
+    -webkit-backdrop-filter: blur(18px) saturate(160%);
+    box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+    color: #111827;
+  }
+
+  .pc-tb-handle {
+    background: rgba(255, 255, 255, 0.84);
+    border-color: rgba(15, 23, 42, 0.14);
+    color: #475569;
+
+    &:hover {
+      color: #0f172a;
+    }
   }
 }
 

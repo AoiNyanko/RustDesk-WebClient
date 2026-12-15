@@ -56,6 +56,7 @@ import {
   loadLocalHistory,
   recordLocalHistory,
   removeLocalHistoryItem,
+  updateLocalHistoryComment,
 } from '@/services/history';
 import { ConnectHero } from '@/components/ConnectHero';
 import { PeerGridView } from '@/components/PeerGridView';
@@ -110,6 +111,7 @@ export const App: React.FC = () => {
 
   const initialRoute = useMemo(() => parseHashRoute(), []);
   const [activeTab, setActiveTab] = useState<NavTab>(initialRoute.tab || 'connect');
+  const [pcSubTabIntent, setPcSubTabIntent] = useState<'recent' | 'online' | 'addressbook'>('recent');
   const lastTabRef = useRef<NavTab>(initialRoute.tab || 'connect');
 
   const [transport, setTransport] = useState<TransportPreference>('auto');
@@ -416,22 +418,40 @@ export const App: React.FC = () => {
     return preferences.appendWebClientSuffix ? `${rawName} - RustDesk WebClient` : rawName;
   }, [user?.name, preferences.appendWebClientSuffix]);
 
-  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number }> = [
-    { id: 'connect', label: t.navConnect, icon: <Zap size={18} /> },
-    {
-      id: 'online',
-      label: t.navOnline,
-      icon: <Monitor size={18} />,
-      badge: user ? onlinePeers.filter((p) => p.online).length : undefined,
-    },
-    {
-      id: 'addressbook',
-      label: t.navAddressBook,
-      icon: <BookMarked size={18} />,
-      badge: user ? abPeers.length : undefined,
-    },
-    { id: 'settings', label: t.navSettings, icon: <Settings size={18} /> },
-  ];
+  const isFullPcLayout = preferences.workspaceLayout === 'classic-pc-full';
+
+  // In RustDesk PC (Full) mode, redirect online/addressbook tabs into unified Connect sub-tabs
+  useEffect(() => {
+    if (!isFullPcLayout) return;
+    if (activeTab === 'online' || activeTab === 'addressbook') {
+      setPcSubTabIntent(activeTab);
+      setActiveTab('connect');
+      lastTabRef.current = 'connect';
+      pushHash('connect');
+    }
+  }, [isFullPcLayout, activeTab]);
+
+  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number }> = isFullPcLayout
+    ? [
+        { id: 'connect', label: t.navConnect, icon: <Zap size={18} /> },
+        { id: 'settings', label: t.navSettings, icon: <Settings size={18} /> },
+      ]
+    : [
+        { id: 'connect', label: t.navConnect, icon: <Zap size={18} /> },
+        {
+          id: 'online',
+          label: t.navOnline,
+          icon: <Monitor size={18} />,
+          badge: user ? onlinePeers.filter((p) => p.online).length : undefined,
+        },
+        {
+          id: 'addressbook',
+          label: t.navAddressBook,
+          icon: <BookMarked size={18} />,
+          badge: user ? abPeers.length : undefined,
+        },
+        { id: 'settings', label: t.navSettings, icon: <Settings size={18} /> },
+      ];
 
   const pageTitleMap: Record<NavTab, string> = {
     connect: t.navConnect,
@@ -542,9 +562,10 @@ export const App: React.FC = () => {
               t={t}
               serverConfig={serverConfig}
               recentHistory={history}
-              recentHistoryLimit={preferences.recentHistoryLimit}
+              recentPillLimit={preferences.recentHistoryLimit}
               onlineStates={onlineStates}
               workspaceLayout={preferences.workspaceLayout}
+              initialPcSubTab={pcSubTabIntent}
               transport={transport}
               user={user}
               onlinePeers={onlinePeers}
@@ -557,17 +578,12 @@ export const App: React.FC = () => {
               }}
               onOpenLogin={() => setShowLogin(true)}
               onTransportChange={setTransport}
-              onRecentLimitChange={(next) => {
-                const updated: WebClientPreferences = {
-                  ...preferences,
-                  recentHistoryLimit: next,
-                };
-                setPreferences(updated);
-                savePreferences(updated);
-              }}
               onConnect={(id, alias) => startConnect(id, alias)}
               onOpenFileTransfer={handleOpenHistoryFile}
               onOpenTerminal={handleOpenHistoryTerminal}
+              onUpdateHistoryComment={(id, comment) =>
+                setHistory(updateLocalHistoryComment(id, comment))
+              }
               onRemoveHistory={(id) => setHistory(removeLocalHistoryItem(id))}
               onClearHistory={() => setHistory(clearLocalHistory())}
               onOpenServerConfig={() => setShowServerCfg(true)}

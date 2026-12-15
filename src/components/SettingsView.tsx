@@ -99,12 +99,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div>
-            <div style={{ fontWeight: 500 }}>工作台连接页样式</div>
+            <div style={{ fontWeight: 500 }}>工作台与连接栏样式</div>
             <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
-              可选切换 RustDesk PC 经典布局（保留全部 Web 功能）
+              切换 RustDesk PC 任一档位时，远控会话顶栏同步切换为 PC 风格连接栏（Full 档位额外把在线/地址簿整合至主页并隐藏侧栏冗余项）
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button
               type="button"
               className={`gem-chip ${preferences.workspaceLayout === 'modern' ? 'is-active' : ''}`}
@@ -117,16 +117,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className={`gem-chip ${preferences.workspaceLayout === 'classic-pc' ? 'is-active' : ''}`}
               onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'classic-pc' })}
             >
-              RustDesk PC 风格
+              RustDesk PC
+            </button>
+            <button
+              type="button"
+              className={`gem-chip ${preferences.workspaceLayout === 'classic-pc-full' ? 'is-active' : ''}`}
+              onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'classic-pc-full' })}
+            >
+              RustDesk PC (Full)
             </button>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div>
-            <div style={{ fontWeight: 500 }}>快速连接最近记录显示数量</div>
+            <div style={{ fontWeight: 500 }}>快速连接快捷胶囊数量</div>
             <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
-              默认 5 条，支持 6~18 条、全部或隐藏
+              仅限制搜索栏下方的快捷胶囊个数（默认 5 个，可设 6~18 个或隐藏），不影响下方完整历史卡片列表
             </div>
           </div>
           <select
@@ -149,13 +156,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             }}
           >
             <option value={0}>不显示</option>
-            <option value={5}>最近 5 条（默认）</option>
+            <option value={5}>最近 5 个（默认）</option>
             {[6, 7, 8, 9, 10, 12, 14, 16, 18].map((n) => (
               <option key={n} value={n}>
-                最近 {n} 条
+                最近 {n} 个
               </option>
             ))}
-            <option value={-1}>显示全部</option>
           </select>
         </div>
       </div>

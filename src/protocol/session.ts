@@ -8,6 +8,7 @@ import type {
   RemoteClipboardPayload,
   ServerConfig,
   SessionMetrics,
+  WindowsSessionsInfo,
 } from '@/types';
 import { buildWsUrl } from '@/services/config';
 import { rwcLog } from '@/services/logger';
@@ -136,11 +137,14 @@ export interface SessionCallbacks {
   onCursorPosition?: (x: number, y: number) => void;
   onAudioQualityStatus?: (status: AudioQualityStatus) => void;
   onBlockInputChanged?: (blocked: boolean) => void;
+  onWindowsSessions?: (info: WindowsSessionsInfo) => void;
+  onSessionSwitchReconnect?: (sid: number) => void;
 }
 
 export interface InitialVideoOptions {
   quality: QualitySelection;
   customPolicy: CustomVideoPolicyPrefs;
+  selectedWindowsSid?: number;
 }
 
 const WEBRTC_RACE_TIMEOUT_MS = 4500;
@@ -301,6 +305,10 @@ export class RustDeskWebSession {
   private fallbackTimer: number | null = null;
   private initialFrameTimers: number[] = [];
   private receivedAnyVideoFrame = false;
+  private selectedWindowsSid: number | undefined;
+  private pendingWindowsSessions: WindowsSessionsInfo | null = null;
+  private switchingToSid: number | null = null;
+  private switchReconnectTimer: number | null = null;
   private metricsTimer: number | null = null;
   private metricsTickCount = 0;
   private bytesInWindow = 0;
@@ -367,6 +375,7 @@ export class RustDeskWebSession {
       },
     );
     this.audioPlayer = new WebCodecsAudioPlayer();
+    this.selectedWindowsSid = initialVideoOptions?.selectedWindowsSid;
   }
 
   unlockAudio(): void {
@@ -958,8 +967,41 @@ export class RustDeskWebSession {
         if (audioQualityStatus) {
           this.callbacks.onAudioQualityStatus?.(audioQualityStatus);
         }
-        this.callbacks.onStatus('已连接', this.routeKind);
-        this.scheduleInitialFrameWatchdog();
+
+        const rawWinSessions = Array.isArray(pi.windows_sessions?.sessions)
+          ? pi.windows_sessions.sessions
+              .map((s: any) => ({
+                sid: Number(s?.sid ?? 0),
+                name: String(s?.name || `Session ${s?.sid ?? 0}`),
+              }))
+              .filter((s: { sid: number; name: string }) => Number.isFinite(s.sid))
+          : [];
+        const currentWinSid = Number(pi.windows_sessions?.current_sid ?? 0);
+
+        if (rawWinSessions.length > 0) {
+          this.pendingWindowsSessions = {
+            sessions: rawWinSessions,
+            currentSid: currentWinSid,
+          };
+          if (this.selectedWindowsSid !== undefined && this.selectedWindowsSid === currentWinSid) {
+            rwcLog.info('session', `Auto-confirming switched Windows session #${currentWinSid}`);
+            this.pendingWindowsSessions = null;
+            this.sendSessionMessage({
+              misc: {
+                selected_sid: currentWinSid,
+              },
+            });
+            this.callbacks.onStatus('已连接', this.routeKind);
+            this.scheduleInitialFrameWatchdog();
+          } else {
+            rwcLog.info('session', `Host requires Windows session selection (${rawWinSessions.length} sessions, currentSid=${currentWinSid})`);
+            this.callbacks.onStatus('等待选择 Windows 会话...', this.routeKind);
+            this.callbacks.onWindowsSessions?.(this.pendingWindowsSessions);
+          }
+        } else {
+          this.callbacks.onStatus('已连接', this.routeKind);
+          this.scheduleInitialFrameWatchdog();
+        }
       }
       return;
     }
@@ -1890,6 +1932,36 @@ export class RustDeskWebSession {
     this.requestRefresh();
   }
 
+  selectWindowsSession(sid: number): void {
+    if (!this.authenticated || this.closed) return;
+    this.selectedWindowsSid = sid;
+    const currentSid = this.pendingWindowsSessions?.currentSid;
+    rwcLog.info('session', `Selecting Windows session #${sid} (currentSid=${currentSid ?? 'none'})`);
+    this.sendSessionMessage({
+      misc: {
+        selected_sid: sid,
+      },
+    });
+    this.pendingWindowsSessions = null;
+    if (currentSid === undefined || sid === currentSid) {
+      this.callbacks.onStatus('已连接', this.routeKind);
+      this.scheduleInitialFrameWatchdog();
+      return;
+    }
+    // Switching to another Windows user session: host spawns ipc::connect_to_user_session(sid)
+    // and closes this connection; reconnect once it closes (or after safety timeout).
+    this.switchingToSid = sid;
+    this.callbacks.onStatus(`正在切换到 Windows 会话 #${sid}...`, this.routeKind);
+    if (this.switchReconnectTimer !== null) {
+      window.clearTimeout(this.switchReconnectTimer);
+    }
+    this.switchReconnectTimer = window.setTimeout(() => {
+      if (!this.closed && this.switchingToSid === sid) {
+        this.close(`切换到 Windows 会话 #${sid}`, true);
+      }
+    }, 2500);
+  }
+
   requestRefresh(): void {
     this.sendSessionMessage({
       misc: {
@@ -1980,6 +2052,12 @@ export class RustDeskWebSession {
       }
     }
     this.closed = true;
+    const switchTargetSid = remoteInitiated ? this.switchingToSid : null;
+    this.switchingToSid = null;
+    if (this.switchReconnectTimer !== null) {
+      window.clearTimeout(this.switchReconnectTimer);
+      this.switchReconnectTimer = null;
+    }
     rwcLog.info('session', `Closing session (remoteInitiated=${remoteInitiated}): ${reason}`);
     this.clearFallbackTimer();
     this.clearInitialFrameWatchdog();
@@ -1996,6 +2074,10 @@ export class RustDeskWebSession {
     try {
       this.relayWs?.close();
     } catch {}
+    if (switchTargetSid !== null && this.callbacks.onSessionSwitchReconnect) {
+      this.callbacks.onSessionSwitchReconnect(switchTargetSid);
+      return;
+    }
     this.callbacks.onClosed(reason, remoteInitiated);
   }
 }

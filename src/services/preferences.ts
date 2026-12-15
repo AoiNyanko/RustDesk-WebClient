@@ -46,7 +46,7 @@ export interface WebClientPreferences {
   defaultQuality: QualitySelection;
   customVideoPolicy: CustomVideoPolicyPrefs;
   toolbarPins: ToolbarPinPrefs;
-  /** 0 = hidden, -1 = show all, 5..18 = show N most recent entries on Connect page (default 5). */
+  /** 0 = hidden, 5..18 = cap quick-connect recent pills count on Connect page (default 5). Does not hide history cards below. */
   recentHistoryLimit: number;
   workspaceLayout: WorkspaceLayout;
 }
@@ -152,12 +152,13 @@ export function loadPreferences(): WebClientPreferences {
       recentHistoryLimit:
         typeof parsed.recentHistoryLimit === 'number' &&
         (parsed.recentHistoryLimit === 0 ||
-          parsed.recentHistoryLimit === -1 ||
           (parsed.recentHistoryLimit >= 5 && parsed.recentHistoryLimit <= 18))
           ? Math.round(parsed.recentHistoryLimit)
           : DEFAULT_PREFS.recentHistoryLimit,
       workspaceLayout:
-        parsed.workspaceLayout === 'classic-pc' ? 'classic-pc' : DEFAULT_PREFS.workspaceLayout,
+        parsed.workspaceLayout === 'classic-pc' || parsed.workspaceLayout === 'classic-pc-full'
+          ? parsed.workspaceLayout
+          : DEFAULT_PREFS.workspaceLayout,
     };
   } catch {
     return {

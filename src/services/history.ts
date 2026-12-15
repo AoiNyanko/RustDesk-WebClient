@@ -51,6 +51,7 @@ export function recordLocalHistory(entry: {
   const updated: HistoryEntry = {
     id: entry.id,
     alias: entry.alias || prev?.alias,
+    comment: prev?.comment,
     hostname: entry.hostname || prev?.hostname,
     username: entry.username || prev?.username,
     platform: entry.platform || prev?.platform,
@@ -61,6 +62,24 @@ export function recordLocalHistory(entry: {
   const next = [updated, ...existing.filter((item) => item.id !== entry.id)].slice(
     0,
     MAX_HISTORY_ENTRIES,
+  );
+  localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
+  if (historySyncAdapter.enabled) {
+    void historySyncAdapter.push(next);
+  }
+  return next;
+}
+
+export function updateLocalHistoryComment(id: string, comment: string): HistoryEntry[] {
+  const trimmed = comment.trim();
+  const next = loadLocalHistory().map((item) =>
+    item.id === id
+      ? {
+          ...item,
+          comment: trimmed || undefined,
+          alias: trimmed || undefined,
+        }
+      : item,
   );
   localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(next));
   if (historySyncAdapter.enabled) {

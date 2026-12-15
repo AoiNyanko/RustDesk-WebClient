@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, Globe, Radio, Server, Zap } from 'lucide-react';
 import type {
   HistoryEntry,
@@ -9,16 +9,17 @@ import type {
   WorkspaceLayout,
 } from '@/types';
 import type { I18nKey } from '@/i18n';
-import { HistoryView } from './HistoryView';
+import { getHistoryComment, HistoryView } from './HistoryView';
 import { PeerGridView } from './PeerGridView';
 
 interface ConnectHeroProps {
   t: Record<I18nKey, string>;
   serverConfig: ServerConfig;
   recentHistory: HistoryEntry[];
-  recentHistoryLimit: number;
+  recentPillLimit: number;
   onlineStates: Record<string, boolean>;
   workspaceLayout: WorkspaceLayout;
+  initialPcSubTab?: 'recent' | 'online' | 'addressbook';
   transport: TransportPreference;
   user: UserProfile | null;
   onlinePeers: PeerItem[];
@@ -28,10 +29,10 @@ interface ConnectHeroProps {
   onRefreshPeers: () => void;
   onOpenLogin: () => void;
   onTransportChange: (t: TransportPreference) => void;
-  onRecentLimitChange: (next: number) => void;
   onConnect: (id: string, alias?: string) => void;
   onOpenFileTransfer: (entry: HistoryEntry) => void;
   onOpenTerminal: (entry: HistoryEntry, admin: boolean) => void;
+  onUpdateHistoryComment: (id: string, comment: string) => void;
   onRemoveHistory: (id: string) => void;
   onClearHistory: () => void;
   onOpenServerConfig: () => void;
@@ -41,9 +42,10 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
   t,
   serverConfig,
   recentHistory,
-  recentHistoryLimit,
+  recentPillLimit,
   onlineStates,
   workspaceLayout,
+  initialPcSubTab = 'recent',
   transport,
   user,
   onlinePeers,
@@ -53,16 +55,20 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
   onRefreshPeers,
   onOpenLogin,
   onTransportChange,
-  onRecentLimitChange,
   onConnect,
   onOpenFileTransfer,
   onOpenTerminal,
+  onUpdateHistoryComment,
   onRemoveHistory,
   onClearHistory,
   onOpenServerConfig,
 }) => {
   const [peerId, setPeerId] = useState('');
-  const [pcSubTab, setPcSubTab] = useState<'recent' | 'online' | 'addressbook'>('recent');
+  const [pcSubTab, setPcSubTab] = useState<'recent' | 'online' | 'addressbook'>(initialPcSubTab);
+
+  useEffect(() => {
+    setPcSubTab(initialPcSubTab);
+  }, [initialPcSubTab]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,7 +77,8 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
     onConnect(cleaned);
   };
 
-  if (workspaceLayout === 'classic-pc') {
+  if (workspaceLayout === 'classic-pc' || workspaceLayout === 'classic-pc-full') {
+    const isFullPc = workspaceLayout === 'classic-pc-full';
     return (
       <section className="pc-workspace">
         <div className="pc-connect-banner">
@@ -132,49 +139,49 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
           </form>
         </div>
 
-        <div className="pc-subtabs">
-          <button
-            type="button"
-            className={`pc-subtab ${pcSubTab === 'recent' ? 'is-active' : ''}`}
-            onClick={() => setPcSubTab('recent')}
-          >
-            最近会话 ({recentHistory.length})
-          </button>
-          <button
-            type="button"
-            className={`pc-subtab ${pcSubTab === 'online' ? 'is-active' : ''}`}
-            onClick={() => setPcSubTab('online')}
-          >
-            {t.navOnline}
-            {user ? ` (${onlinePeers.filter((p) => p.online).length})` : ''}
-          </button>
-          <button
-            type="button"
-            className={`pc-subtab ${pcSubTab === 'addressbook' ? 'is-active' : ''}`}
-            onClick={() => setPcSubTab('addressbook')}
-          >
-            {t.navAddressBook}
-            {user ? ` (${abPeers.length})` : ''}
-          </button>
-        </div>
+        {isFullPc && (
+          <div className="pc-subtabs">
+            <button
+              type="button"
+              className={`pc-subtab ${pcSubTab === 'recent' ? 'is-active' : ''}`}
+              onClick={() => setPcSubTab('recent')}
+            >
+              最近会话 ({recentHistory.length})
+            </button>
+            <button
+              type="button"
+              className={`pc-subtab ${pcSubTab === 'online' ? 'is-active' : ''}`}
+              onClick={() => setPcSubTab('online')}
+            >
+              {t.navOnline}
+              {user ? ` (${onlinePeers.filter((p) => p.online).length})` : ''}
+            </button>
+            <button
+              type="button"
+              className={`pc-subtab ${pcSubTab === 'addressbook' ? 'is-active' : ''}`}
+              onClick={() => setPcSubTab('addressbook')}
+            >
+              {t.navAddressBook}
+              {user ? ` (${abPeers.length})` : ''}
+            </button>
+          </div>
+        )}
 
-        {pcSubTab === 'recent' && (
+        {(!isFullPc || pcSubTab === 'recent') && (
           <HistoryView
             t={t}
             entries={recentHistory}
-            limit={recentHistoryLimit === 0 ? -1 : recentHistoryLimit}
             onlineStates={onlineStates}
-            compact={true}
-            onLimitChange={onRecentLimitChange}
             onConnect={onConnect}
             onOpenFileTransfer={onOpenFileTransfer}
             onOpenTerminal={onOpenTerminal}
+            onUpdateComment={onUpdateHistoryComment}
             onRemove={onRemoveHistory}
             onClearAll={onClearHistory}
           />
         )}
 
-        {pcSubTab === 'online' && (
+        {isFullPc && pcSubTab === 'online' && (
           <PeerGridView
             t={t}
             mode="online"
@@ -187,7 +194,7 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
           />
         )}
 
-        {pcSubTab === 'addressbook' && (
+        {isFullPc && pcSubTab === 'addressbook' && (
           <PeerGridView
             t={t}
             mode="addressbook"
@@ -203,6 +210,8 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
       </section>
     );
   }
+
+  const quickPills = recentPillLimit > 0 ? recentHistory.slice(0, recentPillLimit) : [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 28 }}>
@@ -255,24 +264,69 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
             <span>{serverConfig.idServer || t.serverSettings}</span>
           </button>
         </div>
+
+        {quickPills.length > 0 && (
+          <div className="hero-quick-pills">
+            {quickPills.map((item) => {
+              const comment = getHistoryComment(item);
+              const pillLabel = comment || item.hostname || item.id;
+              const online = item.id in onlineStates ? onlineStates[item.id] : undefined;
+              const tooltipParts = [
+                comment,
+                item.username && item.hostname
+                  ? `${item.username}@${item.hostname}`
+                  : item.hostname,
+                item.id,
+              ].filter(Boolean);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="gem-chip"
+                  style={{ height: 30, padding: '0 12px', fontSize: 12.5, maxWidth: 200 }}
+                  title={tooltipParts.join(' · ')}
+                  onClick={() => onConnect(item.id, comment || item.hostname)}
+                >
+                  {typeof online === 'boolean' && (
+                    <span
+                      style={{
+                        width: 7,
+                        height: 7,
+                        borderRadius: '50%',
+                        background: online ? '#22c55e' : '#94a3b8',
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {pillLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </section>
 
-      {recentHistoryLimit !== 0 && (
-        <div style={{ maxWidth: 1120, width: '100%', margin: '0 auto' }}>
-          <HistoryView
-            t={t}
-            entries={recentHistory}
-            limit={recentHistoryLimit}
-            onlineStates={onlineStates}
-            onLimitChange={onRecentLimitChange}
-            onConnect={onConnect}
-            onOpenFileTransfer={onOpenFileTransfer}
-            onOpenTerminal={onOpenTerminal}
-            onRemove={onRemoveHistory}
-            onClearAll={onClearHistory}
-          />
-        </div>
-      )}
+      <div style={{ maxWidth: 1120, width: '100%', margin: '0 auto' }}>
+        <HistoryView
+          t={t}
+          entries={recentHistory}
+          onlineStates={onlineStates}
+          onConnect={onConnect}
+          onOpenFileTransfer={onOpenFileTransfer}
+          onOpenTerminal={onOpenTerminal}
+          onUpdateComment={onUpdateHistoryComment}
+          onRemove={onRemoveHistory}
+          onClearAll={onClearHistory}
+        />
+      </div>
     </div>
   );
 };
