@@ -637,6 +637,12 @@ export class WebCodecsAudioPlayer {
           const now = this.audioCtx.currentTime;
           const underrun = this.nextPlayTime < now - 0.004;
           const drifted = this.nextPlayTime - now > 0.24;
+          if (drifted) {
+            // Queue is already backed up (>240 ms ahead): drop this frame instead of
+            // re-anchoring on top of already-scheduled AudioBufferSourceNodes (which
+            // caused overlapping/overwritten audio).
+            return;
+          }
           const fadeSamples = underrun || this.hadUnderrun ? Math.min(frames, Math.round(rate * 0.005)) : 0;
 
           for (let ch = 0; ch < channels; ch++) {
@@ -662,8 +668,8 @@ export class WebCodecsAudioPlayer {
           const src = this.audioCtx.createBufferSource();
           src.buffer = buffer;
           src.connect(this.audioCtx.destination);
-          if (underrun || drifted) {
-            // Re-anchor with 45 ms jitter cushion to absorb weak-network arrival jitter.
+          if (underrun) {
+            // Re-anchor with 45 ms jitter cushion to absorb arrival jitter after an underrun.
             this.nextPlayTime = now + 0.045;
           }
           src.start(this.nextPlayTime);

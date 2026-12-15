@@ -52,6 +52,8 @@ export interface HistoryEntry {
   id: string;
   alias?: string;
   hostname?: string;
+  username?: string;
+  platform?: string;
   lastConnectedAt: number;
   lastRoute?: ActiveRouteKind;
   connectCount: number;

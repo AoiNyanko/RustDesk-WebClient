@@ -74,6 +74,8 @@ interface FloatingTerminalManagerProps {
   authToken: string;
   clientDisplayName: string;
   password: string;
+  osLogin?: { username: string; password: string };
+  titlePrefix?: string;
   onAllClosed: () => void;
 }
 
@@ -87,6 +89,8 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
   authToken,
   clientDisplayName,
   password,
+  osLogin,
+  titlePrefix,
   onAllClosed,
 }) => {
   const auxRef = useRef<RustDeskAuxSession | null>(null);
@@ -145,7 +149,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
       ...prev,
       {
         id,
-        title: `终端 #${id + 1}`,
+        title: `${titlePrefix ? `${titlePrefix} ` : ''}终端 #${id + 1}`,
         x,
         y,
         w,
@@ -158,7 +162,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
       },
     ]);
     setFocusedId(id);
-  }, []);
+  }, [titlePrefix]);
 
   // Connect companion terminal session when opened
   useEffect(() => {
@@ -250,6 +254,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
             termsRef.current.get(tid)?.term.writeln(`\r\n\x1b[31m[错误] ${message}\x1b[0m`);
           },
         },
+        osLogin,
       );
       auxRef.current = aux;
       void aux.start();

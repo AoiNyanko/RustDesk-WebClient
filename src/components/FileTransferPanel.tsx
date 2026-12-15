@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  ChevronRight,
   Download,
   File,
   Folder,
   FolderPlus,
   HardDrive,
+  Home,
+  Pencil,
   RefreshCw,
   Trash2,
   Upload,
@@ -33,21 +36,63 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function joinRemotePath(base: string, name: string): string {
-  if (!base) return name;
+function joinRemotePath(base: string, name: string, isDrive = false): string {
+  if (isDrive || base === '/' && /^[A-Za-z]:\\?$/.test(name)) {
+    const clean = name.replace(/[\\/]+$/, '');
+    return /^[A-Za-z]:$/.test(clean) ? `${clean}\\` : clean;
+  }
+  if (!base || base === '/') {
+    return /^[A-Za-z]:\\?$/.test(name)
+      ? `${name.replace(/[\\/]+$/, '')}\\`
+      : base === '/'
+        ? `/${name.replace(/^\/+/, '')}`
+        : name;
+  }
   const sep = base.includes('\\') || /^[A-Za-z]:/.test(base) ? '\\' : '/';
   const trimmed = base.endsWith('/') || base.endsWith('\\') ? base.slice(0, -1) : base;
   return `${trimmed}${sep}${name}`;
 }
 
 function parentRemotePath(cur: string): string {
-  if (!cur || cur === '/' || /^[A-Za-z]:\\?$/.test(cur)) return '';
+  // In RustDesk fs::read_dir: "" means Home directory, "/" means root / Windows drives list!
+  if (!cur || cur === '/') return '/';
+  if (/^[A-Za-z]:\\?$/.test(cur)) return '/';
   const sep = cur.includes('\\') ? '\\' : '/';
   const trimmed = cur.endsWith(sep) ? cur.slice(0, -1) : cur;
   const idx = trimmed.lastIndexOf(sep);
-  if (idx <= 0) return sep === '/' ? '/' : '';
+  if (idx <= 0) return '/';
   const parent = trimmed.slice(0, idx);
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
+function buildBreadcrumbs(cur: string): Array<{ label: string; path: string }> {
+  if (!cur || cur === '/') {
+    return [{ label: '此电脑 / 根目录', path: '/' }];
+  }
+  const isWin = cur.includes('\\') || /^[A-Za-z]:/.test(cur);
+  if (isWin) {
+    const parts = cur.split('\\').filter(Boolean);
+    const crumbs: Array<{ label: string; path: string }> = [{ label: '此电脑', path: '/' }];
+    let acc = '';
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (i === 0 && /^[A-Za-z]:$/.test(part)) {
+        acc = `${part}\\`;
+      } else {
+        acc = acc.endsWith('\\') ? `${acc}${part}` : `${acc}\\${part}`;
+      }
+      crumbs.push({ label: part, path: acc });
+    }
+    return crumbs;
+  }
+  const parts = cur.split('/').filter(Boolean);
+  const crumbs: Array<{ label: string; path: string }> = [{ label: '/', path: '/' }];
+  let acc = '';
+  for (const part of parts) {
+    acc += `/${part}`;
+    crumbs.push({ label: part, path: acc });
+  }
+  return crumbs;
 }
 
 export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
@@ -73,7 +118,10 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
   const [status, setStatus] = useState<'connecting' | 'ready' | 'error'>('connecting');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [currentPath, setCurrentPath] = useState('');
+  const currentPathRef = useRef('');
   const [pathInput, setPathInput] = useState('');
+  const [editingPath, setEditingPath] = useState(false);
+  const pathInputRef = useRef<HTMLInputElement | null>(null);
   const [entries, setEntries] = useState<RemoteFileEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [transferMsg, setTransferMsg] = useState<string | null>(null);
@@ -129,8 +177,10 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
             aux.confirmDownload(id, 0, 0);
             return;
           }
-          setCurrentPath(path);
-          setPathInput(path);
+          const resolvedPath = path || '/';
+          currentPathRef.current = resolvedPath;
+          setCurrentPath(resolvedPath);
+          setPathInput(resolvedPath);
           const sorted = [...list].sort((a, b) => {
             const aDir = a.entryType <= 3 ? 0 : 1;
             const bDir = b.entryType <= 3 ? 0 : 1;
@@ -168,7 +218,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
             activeDownloadRef.current = null;
           } else {
             setTransferMsg('传输完成');
-            aux.readDir(currentPath, true);
+            aux.readDir(currentPathRef.current, true);
           }
         },
         onFileError: (id, error) => {
@@ -331,7 +381,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
         </button>
       </div>
 
-      {/* Path bar */}
+      {/* Path bar: breadcrumb by default; click empty space or edit icon to type path */}
       <div
         style={{
           padding: '8px 12px',
@@ -345,31 +395,134 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           type="button"
           className="gem-chip"
           style={{ height: 28, padding: '0 8px' }}
-          disabled={status !== 'ready'}
+          disabled={status !== 'ready' || currentPath === '/'}
           onClick={() => loadDir(parentRemotePath(currentPath))}
-          title="上一级目录"
+          title="上一级目录（可到盘符列表）"
         >
           <ArrowUp size={13} />
         </button>
-        <input
-          type="text"
-          value={pathInput}
-          onChange={(e) => setPathInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') loadDir(pathInput.trim());
-          }}
-          placeholder="输入路径后回车"
-          style={{
-            flex: 1,
-            height: 28,
-            padding: '0 10px',
-            borderRadius: 8,
-            border: '1px solid rgba(255, 255, 255, 0.14)',
-            background: 'rgba(255, 255, 255, 0.05)',
-            color: '#e6eaf2',
-            fontSize: 12,
-          }}
-        />
+        <button
+          type="button"
+          className="gem-chip"
+          style={{ height: 28, padding: '0 8px' }}
+          disabled={status !== 'ready'}
+          onClick={() => loadDir('')}
+          title="用户主目录"
+        >
+          <Home size={13} />
+        </button>
+        {editingPath ? (
+          <input
+            ref={pathInputRef}
+            type="text"
+            autoFocus
+            value={pathInput}
+            onChange={(e) => setPathInput(e.target.value)}
+            onBlur={() => setEditingPath(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                setEditingPath(false);
+                loadDir(pathInput.trim());
+              } else if (e.key === 'Escape') {
+                setPathInput(currentPath);
+                setEditingPath(false);
+              }
+            }}
+            placeholder="输入路径后回车（/ 查看盘符）"
+            style={{
+              flex: 1,
+              height: 28,
+              padding: '0 10px',
+              borderRadius: 8,
+              border: '1px solid rgba(138, 180, 248, 0.55)',
+              background: 'rgba(255, 255, 255, 0.07)',
+              color: '#e6eaf2',
+              fontSize: 12,
+              outline: 'none',
+            }}
+          />
+        ) : (
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setPathInput(currentPath);
+                setEditingPath(true);
+              }
+            }}
+            title="点击空白处手动输入路径"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 28,
+              padding: '0 6px',
+              borderRadius: 8,
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              background: 'rgba(255, 255, 255, 0.04)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 2,
+              overflowX: 'auto',
+              cursor: 'text',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {buildBreadcrumbs(currentPath).map((crumb, idx, arr) => (
+              <React.Fragment key={`${crumb.path}-${idx}`}>
+                <button
+                  type="button"
+                  disabled={status !== 'ready'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    loadDir(crumb.path);
+                  }}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: idx === arr.length - 1 ? '#e6eaf2' : '#9aa4b8',
+                    fontWeight: idx === arr.length - 1 ? 600 : 400,
+                    fontSize: 12,
+                    padding: '2px 5px',
+                    borderRadius: 5,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  {crumb.label}
+                </button>
+                {idx < arr.length - 1 && (
+                  <ChevronRight size={12} color="#64748b" style={{ flexShrink: 0 }} />
+                )}
+              </React.Fragment>
+            ))}
+            <div
+              style={{ flex: 1, minWidth: 16, height: '100%' }}
+              onClick={() => {
+                setPathInput(currentPath);
+                setEditingPath(true);
+              }}
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPathInput(currentPath);
+                setEditingPath(true);
+              }}
+              title="编辑路径"
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: '#9aa4b8',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                padding: 3,
+                flexShrink: 0,
+              }}
+            >
+              <Pencil size={11} />
+            </button>
+          </div>
+        )}
         <button
           type="button"
           className="gem-chip"
@@ -445,7 +598,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               <div
                 key={`${entry.entryType}-${entry.name}`}
                 onDoubleClick={() => {
-                  if (isDir) loadDir(joinRemotePath(currentPath, entry.name));
+                  if (isDir) loadDir(joinRemotePath(currentPath, entry.name, entry.entryType === 3));
                 }}
                 style={{
                   display: 'flex',

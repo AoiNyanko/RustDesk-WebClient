@@ -29,12 +29,23 @@ export interface CustomVideoPolicyPrefs {
   unlockHighFps: boolean;
 }
 
+export interface ToolbarPinPrefs {
+  fileTransfer: boolean;
+  terminal: boolean;
+  pointerLock: boolean;
+  blockInput: boolean;
+  refresh: boolean;
+  touchMode: boolean;
+  keyboard: boolean;
+}
+
 export interface WebClientPreferences {
   appendWebClientSuffix: boolean;
   autoClipboardSync: boolean;
   defaultTouchMode: TouchInputMode;
   defaultQuality: QualitySelection;
   customVideoPolicy: CustomVideoPolicyPrefs;
+  toolbarPins: ToolbarPinPrefs;
 }
 
 const PREFS_KEY = 'rwc_preferences_v1';
@@ -49,20 +60,38 @@ const DEFAULT_CUSTOM_POLICY: CustomVideoPolicyPrefs = {
   unlockHighFps: false,
 };
 
+const DEFAULT_TOOLBAR_PINS: ToolbarPinPrefs = {
+  fileTransfer: false,
+  terminal: false,
+  pointerLock: false,
+  blockInput: false,
+  refresh: false,
+  touchMode: false,
+  keyboard: false,
+};
+
 const DEFAULT_PREFS: WebClientPreferences = {
   appendWebClientSuffix: true,
   autoClipboardSync: false,
   defaultTouchMode: 'direct',
   defaultQuality: 'balanced',
   customVideoPolicy: { ...DEFAULT_CUSTOM_POLICY },
+  toolbarPins: { ...DEFAULT_TOOLBAR_PINS },
 };
 
 export function loadPreferences(): WebClientPreferences {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (!raw) return { ...DEFAULT_PREFS, customVideoPolicy: { ...DEFAULT_CUSTOM_POLICY } };
+    if (!raw) {
+      return {
+        ...DEFAULT_PREFS,
+        customVideoPolicy: { ...DEFAULT_CUSTOM_POLICY },
+        toolbarPins: { ...DEFAULT_TOOLBAR_PINS },
+      };
+    }
     const parsed = JSON.parse(raw);
     const cp = parsed.customVideoPolicy || {};
+    const tp = parsed.toolbarPins || {};
     const rawTarget = Number(cp.targetBitrateKbps) || DEFAULT_CUSTOM_POLICY.targetBitrateKbps;
     const target = Math.max(
       MIN_CUSTOM_BITRATE_KBPS,
@@ -106,9 +135,22 @@ export function loadPreferences(): WebClientPreferences {
         maxFps,
         unlockHighFps: Boolean(cp.unlockHighFps),
       },
+      toolbarPins: {
+        fileTransfer: Boolean(tp.fileTransfer),
+        terminal: Boolean(tp.terminal),
+        pointerLock: Boolean(tp.pointerLock),
+        blockInput: Boolean(tp.blockInput),
+        refresh: Boolean(tp.refresh),
+        touchMode: Boolean(tp.touchMode),
+        keyboard: Boolean(tp.keyboard),
+      },
     };
   } catch {
-    return { ...DEFAULT_PREFS, customVideoPolicy: { ...DEFAULT_CUSTOM_POLICY } };
+    return {
+      ...DEFAULT_PREFS,
+      customVideoPolicy: { ...DEFAULT_CUSTOM_POLICY },
+      toolbarPins: { ...DEFAULT_TOOLBAR_PINS },
+    };
   }
 }
 

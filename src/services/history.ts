@@ -40,17 +40,23 @@ export function recordLocalHistory(entry: {
   id: string;
   alias?: string;
   hostname?: string;
+  username?: string;
+  platform?: string;
   route?: ActiveRouteKind;
+  bumpCount?: boolean;
 }): HistoryEntry[] {
   const existing = loadLocalHistory();
   const prev = existing.find((item) => item.id === entry.id);
+  const bump = entry.bumpCount !== false;
   const updated: HistoryEntry = {
     id: entry.id,
     alias: entry.alias || prev?.alias,
     hostname: entry.hostname || prev?.hostname,
+    username: entry.username || prev?.username,
+    platform: entry.platform || prev?.platform,
     lastConnectedAt: Date.now(),
     lastRoute: entry.route || prev?.lastRoute,
-    connectCount: (prev?.connectCount || 0) + 1,
+    connectCount: (prev?.connectCount || 0) + (bump ? 1 : 0),
   };
   const next = [updated, ...existing.filter((item) => item.id !== entry.id)].slice(
     0,

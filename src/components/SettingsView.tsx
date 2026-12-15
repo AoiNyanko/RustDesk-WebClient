@@ -167,6 +167,55 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
+      <div className="gem-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div>
+          <div style={{ fontWeight: 500 }}>会话快捷栏自定义</div>
+          <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+            默认仅显示高频按钮；勾选后可固定到顶部悬浮栏（未勾选项目仍在设置面板内随时可用）
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 10 }}>
+          {(
+            [
+              ['fileTransfer', '文件传输'],
+              ['terminal', 'Web 终端'],
+              ['pointerLock', '相对鼠标'],
+              ['blockInput', '阻止远程输入'],
+              ['refresh', '刷新画面'],
+              ['touchMode', '触控模式（桌面端）'],
+              ['keyboard', '软键盘 / IME（桌面端）'],
+            ] as const
+          ).map(([key, label]) => (
+            <label
+              key={key}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 13.5,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={preferences.toolbarPins[key]}
+                onChange={(e) =>
+                  onPreferencesChange({
+                    ...preferences,
+                    toolbarPins: {
+                      ...preferences.toolbarPins,
+                      [key]: e.target.checked,
+                    },
+                  })
+                }
+                style={{ width: 16, height: 16, accentColor: 'var(--md-primary)' }}
+              />
+              <span>{label}</span>
+            </label>
+          ))}
+        </div>
+      </div>
+
       <div className="gem-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
         <div>
           <div style={{ fontWeight: 500 }}>{t.savedPasswordsLabel}</div>

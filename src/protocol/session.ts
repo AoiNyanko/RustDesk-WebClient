@@ -110,6 +110,7 @@ export interface SessionCallbacks {
   onPeerInfo: (info: {
     hostname: string;
     username: string;
+    platform: string;
     displays: DisplaySummary[];
     currentDisplay: number;
     supportsMultiTouch: boolean;
@@ -241,15 +242,28 @@ function cursorRgbaToShape(
   hoty: number,
   colors: Uint8Array,
 ): RemoteCursorShape | null {
-  if (width <= 0 || height <= 0 || width > 128 || height > 128) return null;
-  if (colors.length < width * height * 4) return null;
+  if (width <= 0 || height <= 0 || width > 256 || height > 256) return null;
+  const expectedBytes = width * height * 4;
+  let rgba = colors;
+  // RustDesk host compresses CursorData.colors with zstd (hbb_common::compress::compress).
+  if (rgba.length !== expectedBytes) {
+    try {
+      const decompressed = zstdDecompress(rgba);
+      if (decompressed.length >= expectedBytes) {
+        rgba = decompressed;
+      }
+    } catch {
+      // Fallback: if colors was already raw uncompressed RGBA >= expectedBytes, use as-is.
+    }
+  }
+  if (rgba.length < expectedBytes) return null;
   try {
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
-    const imgData = new ImageData(new Uint8ClampedArray(colors.subarray(0, width * height * 4)), width, height);
+    const imgData = new ImageData(new Uint8ClampedArray(rgba.subarray(0, expectedBytes)), width, height);
     ctx.putImageData(imgData, 0, 0);
     const dataUrl = canvas.toDataURL('image/png');
     const hx = Math.max(0, Math.min(width - 1, Math.round(hotx)));
@@ -927,6 +941,7 @@ export class RustDeskWebSession {
         this.callbacks.onPeerInfo({
           hostname: this.peerHostname,
           username: String(pi.username || ''),
+          platform: String(pi.platform || ''),
           displays,
           currentDisplay: currentIdx,
           supportsMultiTouch,
@@ -1004,10 +1019,18 @@ export class RustDeskWebSession {
     }
 
     if (msg.cursor_id !== undefined && msg.cursor_id !== null && String(msg.cursor_id) !== '') {
-      const shape = this.cursorCache.get(String(msg.cursor_id));
+      const idStr = String(msg.cursor_id);
+      const shape = this.cursorCache.get(idStr);
       if (shape) {
         this.callbacks.onCursorChange?.(shape.css);
         this.callbacks.onCursorShape?.(shape);
+      } else {
+        // Cache miss for dynamic cursor: ask host for the full compressed CursorData.
+        this.sendSessionMessage({
+          misc: {
+            request_cursor_data: idStr,
+          },
+        });
       }
       return;
     }

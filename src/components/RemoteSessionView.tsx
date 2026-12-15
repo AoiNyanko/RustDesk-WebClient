@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  ArrowLeftRight,
   Ban,
+  ChevronDown,
   Clipboard,
   Crosshair,
   Fingerprint,
@@ -65,10 +65,10 @@ import { FileTransferPanel } from './FileTransferPanel';
 const AUDIO_TIERS = [
   { key: 'follow', label: '跟随被控端', detail: '按被控端设定基线运行，不额外请求提升' },
   { key: 'legacy', label: 'RustDesk 传统', detail: '24/48 kHz · 线性插值 · Opus LowDelay · ~64 kbps · 10 ms' },
-  { key: 'opus-low', label: 'Opus 低', detail: '48 kHz · Sinc · Opus LowDelay + FEC · 96 kbps · 20 ms' },
-  { key: 'opus-medium', label: 'Opus 中', detail: '48 kHz · Sinc · Opus Audio + FEC · 192 kbps · 20 ms' },
-  { key: 'opus-high', label: 'Opus 高', detail: '48 kHz · Sinc · Opus Audio (C10) + FEC · 384 kbps · 20 ms' },
-  { key: 'opus-max', label: 'Opus 极高', detail: '48 kHz · Sinc · Opus Audio (C10) + FEC · 510 kbps · 20 ms' },
+  { key: 'opus-low', label: 'Opus 低', detail: '48 kHz · Sinc · Opus LowDelay · 96 kbps · 20 ms' },
+  { key: 'opus-medium', label: 'Opus 中', detail: '48 kHz · Sinc · Opus Audio · 192 kbps · 20 ms' },
+  { key: 'opus-high', label: 'Opus 高', detail: '48 kHz · Sinc · Opus Audio (High) · 384 kbps · 20 ms' },
+  { key: 'opus-max', label: 'Opus 极高', detail: '48 kHz · Sinc · Opus Audio (High) · 510 kbps · 20 ms' },
 ] as const;
 
 function formatAudioStatusLine(st: AudioQualityStatus | null): string {
@@ -83,11 +83,7 @@ function formatAudioStatusLine(st: AudioQualityStatus | null): string {
         ? `${fmtKhz(outHz)} 直通`
         : `${fmtKhz(inHz)}→${fmtKhz(outHz)} ${st.resampler === 'linear' ? '线性' : 'Sinc'}`
       : `${fmtKhz(outHz)} · ${st.resampler === 'linear' ? '线性' : 'Sinc'}`;
-  const note = st.upgraded_by_host
-    ? '（被控端档位更高，只升不降）'
-    : st.upgraded_by_controller
-      ? '（已由本端提升）'
-      : '';
+  const note = st.upgraded_by_host ? '（被控端档位更高，只升不降）' : '';
   return `当前生效：${eff} · ${ratePart} · ${st.bitrate_kbps || 192} kbps${note}`;
 }
 
@@ -98,7 +94,10 @@ interface RemoteSessionViewProps {
   authToken: string;
   clientDisplayName: string;
   preferences: WebClientPreferences;
-  onRouteResolved: (route: ActiveRouteKind, hostname?: string) => void;
+  onRouteResolved: (
+    route: ActiveRouteKind,
+    meta?: { hostname?: string; username?: string; platform?: string },
+  ) => void;
   onHotSwitchTransport: (next: TransportPreference) => void;
   onExit: () => void;
 }
@@ -131,6 +130,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
   const [showHud, setShowHud] = useState(true);
   const [showMenu, setShowMenu] = useState(false);
+  const [showAudioDropdown, setShowAudioDropdown] = useState(false);
+  const [isTouchDevice] = useState<boolean>(() =>
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0),
+  );
   const [showClipboard, setShowClipboard] = useState(false);
   const [unreadClip, setUnreadClip] = useState(false);
   const [remoteClip, setRemoteClip] = useState<RemoteClipboardPayload | null>(null);
@@ -360,7 +364,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               return prev;
             });
           }
-          onRouteResolved(routeRef.current, info.hostname);
+          onRouteResolved(routeRef.current, {
+            hostname: info.hostname,
+            username: info.username,
+            platform: info.platform,
+          });
         },
         onAuthState: (state) => {
           if (state?.error) {
@@ -807,9 +815,15 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         justifyContent: scaleMode === 'original' ? 'flex-start' : 'center',
       }}
     >
-      <div className="remote-floating-bar">
-        <span className="remote-bar-peer">{peerHostname}</span>
+      <div className="remote-floating-bar" style={{ gap: 6, flexWrap: 'nowrap' }}>
         <span
+          className="remote-bar-peer"
+          style={{ whiteSpace: 'nowrap', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis' }}
+        >
+          {peerHostname}
+        </span>
+        <button
+          type="button"
           className={`status-pill ${
             route === 'webrtc-p2p'
               ? 'is-webrtc'
@@ -817,25 +831,33 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 ? 'is-relay'
                 : ''
           }`}
+          style={{
+            whiteSpace: 'nowrap',
+            border: 'none',
+            cursor: connected ? 'pointer' : 'default',
+            flexShrink: 0,
+          }}
+          disabled={!connected}
+          title={
+            connected
+              ? route === 'wss-relay'
+                ? `${routeLabel} · 点击切换 ${t.hotSwitchWebRtc}`
+                : `${routeLabel} · 点击切换 ${t.hotSwitchWss}`
+              : routeLabel
+          }
+          onClick={() => {
+            if (connected) {
+              onHotSwitchTransport(route === 'wss-relay' ? 'webrtc' : 'ws');
+            }
+          }}
         >
           {routeLabel}
-        </span>
+        </button>
 
         {connected && !keyboardAllowed && (
-          <span className="status-pill is-relay" title={t.viewOnly}>
+          <span className="status-pill is-relay" style={{ whiteSpace: 'nowrap' }} title={t.viewOnly}>
             {t.viewOnly}
           </span>
-        )}
-
-        {connected && (
-          <button
-            type="button"
-            className="icon-btn"
-            title={route === 'wss-relay' ? t.hotSwitchWebRtc : t.hotSwitchWss}
-            onClick={() => onHotSwitchTransport(route === 'wss-relay' ? 'webrtc' : 'ws')}
-          >
-            <ArrowLeftRight size={15} />
-          </button>
         )}
 
         {displays.length > 1 && (
@@ -879,54 +901,56 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           )}
         </button>
 
-        <button
-          type="button"
-          className="icon-btn"
-          style={
-            touchMode === 'native'
-              ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
-              : undefined
-          }
-          title={
-            touchMode === 'direct'
-              ? t.touchDirect
-              : touchMode === 'native'
-                ? t.touchNative
-                : t.touchTrackpad
-          }
-          onClick={() => {
-            setTouchMode((m) => {
-              if (m === 'native') {
-                activeTouchesRef.current.clear();
-                sessionRef.current?.releaseAllInputs(currentDisplay);
-                return 'trackpad';
-              }
-              if (m === 'direct') {
-                if (!peerSupportsMultiTouch) {
-                  setTouchNotice(t.nativeTouchUnsupported);
-                  window.setTimeout(() => setTouchNotice(null), 3500);
+        {(isTouchDevice || preferences.toolbarPins.touchMode) && (
+          <button
+            type="button"
+            className="icon-btn"
+            style={
+              touchMode === 'native'
+                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                : undefined
+            }
+            title={
+              touchMode === 'direct'
+                ? t.touchDirect
+                : touchMode === 'native'
+                  ? t.touchNative
+                  : t.touchTrackpad
+            }
+            onClick={() => {
+              setTouchMode((m) => {
+                if (m === 'native') {
+                  activeTouchesRef.current.clear();
+                  sessionRef.current?.releaseAllInputs(currentDisplay);
                   return 'trackpad';
                 }
-                return 'native';
-              }
-              return 'direct';
-            });
-          }}
-        >
-          {touchMode === 'direct' ? (
-            <Hand size={16} />
-          ) : touchMode === 'native' ? (
-            <Fingerprint size={16} />
-          ) : (
-            <MousePointer2 size={16} />
-          )}
-        </button>
+                if (m === 'direct') {
+                  if (!peerSupportsMultiTouch) {
+                    setTouchNotice(t.nativeTouchUnsupported);
+                    window.setTimeout(() => setTouchNotice(null), 3500);
+                    return 'trackpad';
+                  }
+                  return 'native';
+                }
+                return 'direct';
+              });
+            }}
+          >
+            {touchMode === 'direct' ? (
+              <Hand size={16} />
+            ) : touchMode === 'native' ? (
+              <Fingerprint size={16} />
+            ) : (
+              <MousePointer2 size={16} />
+            )}
+          </button>
+        )}
 
         {canvasZoom > 1.02 && (
           <button
             type="button"
             className="gem-chip is-active"
-            style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+            style={{ height: 26, padding: '0 9px', fontSize: 11.5, whiteSpace: 'nowrap' }}
             title={t.resetZoom}
             onClick={() => {
               setCanvasZoom(1);
@@ -937,35 +961,39 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          className="icon-btn"
-          style={
-            pointerLocked
-              ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
-              : undefined
-          }
-          title={pointerLocked ? t.pointerLockActive : t.pointerLock}
-          onClick={() => {
-            if (pointerLocked) {
-              document.exitPointerLock?.();
-            } else {
-              canvasRef.current?.focus();
-              void (canvasRef.current as any)?.requestPointerLock?.();
+        {(preferences.toolbarPins.pointerLock || pointerLocked) && (
+          <button
+            type="button"
+            className="icon-btn"
+            style={
+              pointerLocked
+                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                : undefined
             }
-          }}
-        >
-          <Crosshair size={16} />
-        </button>
+            title={pointerLocked ? t.pointerLockActive : t.pointerLock}
+            onClick={() => {
+              if (pointerLocked) {
+                document.exitPointerLock?.();
+              } else {
+                canvasRef.current?.focus();
+                void (canvasRef.current as any)?.requestPointerLock?.();
+              }
+            }}
+          >
+            <Crosshair size={16} />
+          </button>
+        )}
 
-        <button
-          type="button"
-          className="icon-btn"
-          title="软键盘 / IME"
-          onClick={() => imeInputRef.current?.focus()}
-        >
-          <Keyboard size={16} />
-        </button>
+        {(isTouchDevice || preferences.toolbarPins.keyboard) && (
+          <button
+            type="button"
+            className="icon-btn"
+            title="软键盘 / IME"
+            onClick={() => imeInputRef.current?.focus()}
+          >
+            <Keyboard size={16} />
+          </button>
+        )}
 
         <button
           type="button"
@@ -984,39 +1012,43 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
         </button>
 
-        <button
-          type="button"
-          className={`icon-btn ${blockInput ? 'is-active' : ''}`}
-          style={
-            blockInput
-              ? { background: 'rgba(242, 139, 130, 0.25)', color: '#f28b82' }
-              : undefined
-          }
-          title={blockInput ? '恢复被控端本地输入' : '阻止被控端本地输入'}
-          onClick={() => {
-            const next = !blockInput;
-            setBlockInput(next);
-            sessionRef.current?.setBlockInput(next);
-          }}
-        >
-          <Ban size={15} />
-        </button>
+        {(preferences.toolbarPins.blockInput || blockInput) && (
+          <button
+            type="button"
+            className={`icon-btn ${blockInput ? 'is-active' : ''}`}
+            style={
+              blockInput
+                ? { background: 'rgba(242, 139, 130, 0.25)', color: '#f28b82' }
+                : undefined
+            }
+            title={blockInput ? '恢复被控端本地输入' : '阻止被控端本地输入'}
+            onClick={() => {
+              const next = !blockInput;
+              setBlockInput(next);
+              sessionRef.current?.setBlockInput(next);
+            }}
+          >
+            <Ban size={15} />
+          </button>
+        )}
 
-        <button
-          type="button"
-          className={`icon-btn ${showFiles ? 'is-active' : ''}`}
-          style={
-            showFiles
-              ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
-              : undefined
-          }
-          title="文件传输"
-          onClick={() => setShowFiles((v) => !v)}
-        >
-          <FolderOpen size={15} />
-        </button>
+        {preferences.toolbarPins.fileTransfer && (
+          <button
+            type="button"
+            className={`icon-btn ${showFiles ? 'is-active' : ''}`}
+            style={
+              showFiles
+                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                : undefined
+            }
+            title="文件传输"
+            onClick={() => setShowFiles((v) => !v)}
+          >
+            <FolderOpen size={15} />
+          </button>
+        )}
 
-        {peerSupportsTerminal && (
+        {preferences.toolbarPins.terminal && peerSupportsTerminal && (
           <button
             type="button"
             className={`icon-btn ${terminalOpen ? 'is-active' : ''}`}
@@ -1038,20 +1070,30 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         <button
           type="button"
           className="icon-btn"
-          title="Codec / Quality / Audio / Scale"
-          onClick={() => setShowMenu((v) => !v)}
+          style={
+            showMenu
+              ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+              : undefined
+          }
+          title="画质 / 音频 / 工具菜单"
+          onClick={() => {
+            setShowMenu((v) => !v);
+            setShowAudioDropdown(false);
+          }}
         >
           <SlidersHorizontal size={16} />
         </button>
 
-        <button
-          type="button"
-          className="icon-btn"
-          title={t.refresh}
-          onClick={() => sessionRef.current?.requestRefresh()}
-        >
-          <RefreshCw size={16} />
-        </button>
+        {preferences.toolbarPins.refresh && (
+          <button
+            type="button"
+            className="icon-btn"
+            title={t.refresh}
+            onClick={() => sessionRef.current?.requestRefresh()}
+          >
+            <RefreshCw size={16} />
+          </button>
+        )}
 
         <button
           type="button"
@@ -1074,7 +1116,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         <button
           type="button"
           className="btn-danger"
-          style={{ height: 32, padding: '0 12px', fontSize: 12.5 }}
+          style={{ height: 32, padding: '0 12px', fontSize: 12.5, whiteSpace: 'nowrap', flexShrink: 0 }}
           onClick={() => {
             sessionRef.current?.close('Disconnected by user', false);
             onExit();
@@ -1413,50 +1455,94 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </div>
             )}
 
-            {/* Audio quality tier selector (upgrade-only negotiation) */}
+            {/* Audio quality tier selector: collapsed shows tier name only; expanded shows grey technical details */}
             {peerSupportsAudioQuality && (
               <div
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 5,
+                  gap: 6,
                   padding: '8px 10px',
                   borderRadius: 12,
                   background: 'rgba(255,255,255,0.04)',
                   border: '1px solid rgba(255,255,255,0.08)',
                   fontSize: 12,
+                  position: 'relative',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <span style={{ color: 'var(--md-text-2)' }}>音频质量</span>
-                  <select
-                    value={audioTier}
-                    onChange={(e) => {
-                      const next = e.target.value;
-                      setAudioTier(next);
-                      try {
-                        window.localStorage.setItem(`rwc_audio_tier_${target.id}`, next);
-                      } catch {}
-                      sessionRef.current?.setAudioQuality(next);
-                    }}
+                  <button
+                    type="button"
+                    onClick={() => setShowAudioDropdown((v) => !v)}
                     style={{
-                      height: 26,
-                      padding: '0 8px',
+                      height: 28,
+                      padding: '0 10px',
                       borderRadius: 8,
                       border: '1px solid var(--md-card-outline)',
                       background: 'var(--md-surface-container-high)',
                       color: 'inherit',
                       fontSize: 12,
-                      maxWidth: 195,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      cursor: 'pointer',
                     }}
                   >
-                    {AUDIO_TIERS.map((tier) => (
-                      <option key={tier.key} value={tier.key}>
-                        {tier.label} — {tier.detail}
-                      </option>
-                    ))}
-                  </select>
+                    <span>{AUDIO_TIERS.find((x) => x.key === audioTier)?.label || audioTier}</span>
+                    <ChevronDown size={13} />
+                  </button>
                 </div>
+                {showAudioDropdown && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      padding: 4,
+                      borderRadius: 10,
+                      background: 'rgba(14, 17, 24, 0.98)',
+                      border: '1px solid rgba(255,255,255,0.12)',
+                    }}
+                  >
+                    {AUDIO_TIERS.map((tier) => {
+                      const active = tier.key === audioTier;
+                      return (
+                        <button
+                          key={tier.key}
+                          type="button"
+                          onClick={() => {
+                            setAudioTier(tier.key);
+                            setShowAudioDropdown(false);
+                            try {
+                              window.localStorage.setItem(`rwc_audio_tier_${target.id}`, tier.key);
+                            } catch {}
+                            sessionRef.current?.setAudioQuality(tier.key);
+                          }}
+                          style={{
+                            border: 'none',
+                            borderRadius: 7,
+                            padding: '6px 8px',
+                            background: active ? 'rgba(138, 180, 248, 0.18)' : 'transparent',
+                            color: 'inherit',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                          }}
+                        >
+                          <span style={{ fontSize: 12, fontWeight: active ? 600 : 500 }}>
+                            {tier.label}
+                          </span>
+                          <span style={{ fontSize: 10.5, color: 'var(--md-text-2)', lineHeight: 1.25 }}>
+                            {tier.detail}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 {audioQualityStatus && (
                   <div style={{ fontSize: 11, color: 'var(--md-text-2)' }}>
                     {formatAudioStatusLine(audioQualityStatus)}
@@ -1486,7 +1572,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 type="button"
                 className={`gem-chip ${showRemoteCursor ? 'is-active' : ''}`}
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                title="显示远程光标（相对鼠标模式下叠加渲染）"
+                title="显示远程光标（开启后被控端动态光标优先，避免双光标）"
                 onClick={() => {
                   const next = !showRemoteCursor;
                   setShowRemoteCursor(next);
@@ -1498,6 +1584,41 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </button>
               <button
                 type="button"
+                className={`gem-chip ${pointerLocked ? 'is-active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setShowMenu(false);
+                  if (pointerLocked) {
+                    document.exitPointerLock?.();
+                  } else {
+                    canvasRef.current?.focus();
+                    void (canvasRef.current as any)?.requestPointerLock?.();
+                  }
+                }}
+              >
+                <Crosshair size={12} />
+                <span>相对鼠标</span>
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${blockInput ? 'is-active' : ''}`}
+                style={{
+                  height: 28,
+                  padding: '0 10px',
+                  fontSize: 12,
+                  ...(blockInput ? { background: 'rgba(242,139,130,0.22)', color: '#f28b82' } : {}),
+                }}
+                onClick={() => {
+                  const next = !blockInput;
+                  setBlockInput(next);
+                  sessionRef.current?.setBlockInput(next);
+                }}
+              >
+                <Ban size={12} />
+                <span>{blockInput ? '解除阻止输入' : '阻止输入'}</span>
+              </button>
+              <button
+                type="button"
                 className="gem-chip"
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                 onClick={() => sessionRef.current?.sendCtrlAltDel()}
@@ -1505,6 +1626,77 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 <ShieldAlert size={12} />
                 <span>Ctrl+Alt+Del</span>
               </button>
+              <button
+                type="button"
+                className="gem-chip"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => sessionRef.current?.requestRefresh()}
+              >
+                <RefreshCw size={12} />
+                <span>刷新画面</span>
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${showFiles ? 'is-active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setShowFiles((v) => !v);
+                  setShowMenu(false);
+                }}
+              >
+                <FolderOpen size={12} />
+                <span>文件传输</span>
+              </button>
+              {peerSupportsTerminal && (
+                <button
+                  type="button"
+                  className={`gem-chip ${terminalOpen ? 'is-active' : ''}`}
+                  style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                  onClick={() => {
+                    setTerminalOpen(true);
+                    setTerminalSpawnNonce((n) => n + 1);
+                    setShowMenu(false);
+                  }}
+                >
+                  <TerminalSquare size={12} />
+                  <span>Web 终端</span>
+                </button>
+              )}
+              {!isTouchDevice && (
+                <>
+                  <button
+                    type="button"
+                    className={`gem-chip ${touchMode === 'native' ? 'is-active' : ''}`}
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => {
+                      setTouchMode((m) =>
+                        m === 'native'
+                          ? 'trackpad'
+                          : m === 'direct' && peerSupportsMultiTouch
+                            ? 'native'
+                            : 'direct',
+                      );
+                    }}
+                  >
+                    <Hand size={12} />
+                    <span>
+                      {touchMode === 'native' ? '原生触控' : touchMode === 'direct' ? '直触' : '触控板'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="gem-chip"
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => {
+                      setShowMenu(false);
+                      imeInputRef.current?.focus();
+                    }}
+                  >
+                    <Keyboard size={12} />
+                    <span>软键盘</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -1625,7 +1817,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         className="remote-canvas"
         style={{
           ...canvasStyle,
-          cursor: pointerLocked ? 'none' : remoteCursor,
+          // When "Show Remote Cursor" is active, hide browser cursor so host dynamic cursor takes priority (no double cursor).
+          cursor: pointerLocked || (showRemoteCursor && remoteCursorPos) ? 'none' : remoteCursor,
           touchAction: 'none',
           transform:
             canvasZoom > 1.01
@@ -1761,9 +1954,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         />
       )}
 
-      {/* Remote cursor overlay for Relative Mouse (Pointer Lock) mode so cursor stays visible */}
+      {/* Remote dynamic cursor overlay (anytime when Show Remote Cursor is enabled; circle only as fallback) */}
       {connected &&
-        pointerLocked &&
         showRemoteCursor &&
         remoteCursorPos &&
         canvasRef.current &&

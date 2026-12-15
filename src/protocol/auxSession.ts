@@ -75,6 +75,7 @@ export class RustDeskAuxSession {
     private readonly clientDisplayName: string,
     private readonly password: string,
     private readonly callbacks: AuxSessionCallbacks,
+    private readonly osLogin?: { username: string; password: string },
   ) {}
 
   async start(): Promise<void> {
@@ -369,10 +370,33 @@ export class RustDeskAuxSession {
       };
       if (this.mode === 'terminal') {
         lr.terminal = { service_id: '' };
+        if (this.osLogin && this.osLogin.username.trim()) {
+          lr.os_login = {
+            username: this.osLogin.username.trim(),
+            password: this.osLogin.password,
+          };
+        }
       } else {
         lr.file_transfer = { dir: '' };
       }
       this.sendRaw({ login_request: lr });
+      return;
+    }
+
+    if (msg.test_delay) {
+      // Echo host TestDelay keepalive immediately so host 30s SESSION_TIMEOUT never
+      // disconnects idle file-transfer or terminal sessions.
+      const td = msg.test_delay;
+      if (!td.from_client) {
+        this.sendRaw({
+          test_delay: {
+            time: td.time || 0,
+            from_client: false,
+            last_delay: td.last_delay || 0,
+            target_bitrate: td.target_bitrate || 0,
+          },
+        });
+      }
       return;
     }
 

@@ -36,7 +36,9 @@ import {
   saveServerConfig,
 } from '@/services/config';
 import {
+  getSavedPassword,
   loadPreferences,
+  savePeerPassword,
   savePreferences,
   type WebClientPreferences,
 } from '@/services/preferences';
@@ -61,6 +63,8 @@ import { PeerGridView } from '@/components/PeerGridView';
 import { HistoryView } from '@/components/HistoryView';
 import { SettingsView } from '@/components/SettingsView';
 import { RemoteSessionView } from '@/components/RemoteSessionView';
+import { FileTransferPanel } from '@/components/FileTransferPanel';
+import { FloatingTerminalManager } from '@/components/FloatingTerminalManager';
 import { LoginDialog } from '@/components/LoginDialog';
 import { ServerConfigDialog } from '@/components/ServerConfigDialog';
 
@@ -120,6 +124,24 @@ export const App: React.FC = () => {
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadLocalHistory());
   const [activeTarget, setActiveTarget] = useState<ConnectTarget | null>(null);
 
+  // Standalone File Transfer / Terminal launched directly from History (never mutates URL HashLink)
+  const [standaloneFile, setStandaloneFile] = useState<{ target: ConnectTarget; password: string } | null>(null);
+  const [standaloneTerm, setStandaloneTerm] = useState<{
+    target: ConnectTarget;
+    password: string;
+    osLogin?: { username: string; password: string };
+    titlePrefix?: string;
+    spawnNonce: number;
+  } | null>(null);
+  const [auxAuthPrompt, setAuxAuthPrompt] = useState<{
+    mode: 'file' | 'terminal' | 'terminal-admin';
+    entry: HistoryEntry;
+    devicePassword: string;
+    rememberDevicePassword: boolean;
+    osUsername: string;
+    osPassword: string;
+  } | null>(null);
+
   const [showLogin, setShowLogin] = useState(false);
   const [showServerCfg, setShowServerCfg] = useState(false);
 
@@ -159,16 +181,89 @@ export const App: React.FC = () => {
 
   const startConnect = useCallback(
     (id: string, alias?: string, overrideTransport?: TransportPreference) => {
-      const nextHistory = recordLocalHistory({ id, alias });
+      const peerMatch =
+        onlinePeers.find((p) => p.id === id) || abPeers.find((p) => p.id === id);
+      const nextHistory = recordLocalHistory({
+        id,
+        alias: alias || peerMatch?.alias,
+        hostname: peerMatch?.hostname,
+        username: peerMatch?.username,
+        platform: peerMatch?.os,
+      });
       setHistory(nextHistory);
       setActiveTarget({
         id,
-        alias,
+        alias: alias || peerMatch?.alias || peerMatch?.hostname,
         transport: overrideTransport || transport,
       });
       pushHash(id);
     },
+    [transport, onlinePeers, abPeers],
+  );
+
+  const launchStandaloneAux = useCallback(
+    (
+      mode: 'file' | 'terminal' | 'terminal-admin',
+      entry: HistoryEntry,
+      devicePassword: string,
+      osLogin?: { username: string; password: string },
+    ) => {
+      const target: ConnectTarget = {
+        id: entry.id,
+        alias: entry.alias || entry.hostname,
+        transport,
+      };
+      if (mode === 'file') {
+        setStandaloneFile({ target, password: devicePassword });
+      } else {
+        setStandaloneTerm((prev) => ({
+          target,
+          password: devicePassword,
+          osLogin,
+          titlePrefix: mode === 'terminal-admin' ? `[Admin · ${entry.hostname || entry.id}]` : `[${entry.hostname || entry.id}]`,
+          spawnNonce: (prev?.spawnNonce || 0) + 1,
+        }));
+      }
+    },
     [transport],
+  );
+
+  const handleOpenHistoryFile = useCallback(
+    (entry: HistoryEntry) => {
+      const savedPw = getSavedPassword(entry.id) || '';
+      if (savedPw) {
+        launchStandaloneAux('file', entry, savedPw);
+      } else {
+        setAuxAuthPrompt({
+          mode: 'file',
+          entry,
+          devicePassword: '',
+          rememberDevicePassword: true,
+          osUsername: '',
+          osPassword: '',
+        });
+      }
+    },
+    [launchStandaloneAux],
+  );
+
+  const handleOpenHistoryTerminal = useCallback(
+    (entry: HistoryEntry, admin: boolean) => {
+      const savedPw = getSavedPassword(entry.id) || '';
+      if (!admin && savedPw) {
+        launchStandaloneAux('terminal', entry, savedPw);
+      } else {
+        setAuxAuthPrompt({
+          mode: admin ? 'terminal-admin' : 'terminal',
+          entry,
+          devicePassword: savedPw,
+          rememberDevicePassword: true,
+          osUsername: admin ? entry.username || 'Administrator' : '',
+          osPassword: '',
+        });
+      }
+    },
+    [launchStandaloneAux],
   );
 
   // Sync browser Back / Forward via hashchange
@@ -247,13 +342,19 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  const handleRouteResolved = (route: ActiveRouteKind, hostname?: string) => {
+  const handleRouteResolved = (
+    route: ActiveRouteKind,
+    meta?: { hostname?: string; username?: string; platform?: string },
+  ) => {
     if (!activeTarget) return;
     const nextHistory = recordLocalHistory({
       id: activeTarget.id,
       alias: activeTarget.alias,
-      hostname,
+      hostname: meta?.hostname,
+      username: meta?.username,
+      platform: meta?.platform,
       route,
+      bumpCount: false,
     });
     setHistory(nextHistory);
   };
@@ -443,6 +544,8 @@ export const App: React.FC = () => {
               t={t}
               entries={history}
               onConnect={(id, alias) => startConnect(id, alias)}
+              onOpenFileTransfer={handleOpenHistoryFile}
+              onOpenTerminal={handleOpenHistoryTerminal}
               onRemove={(id) => setHistory(removeLocalHistoryItem(id))}
               onClearAll={() => setHistory(clearLocalHistory())}
             />
@@ -498,6 +601,149 @@ export const App: React.FC = () => {
           }
           onExit={handleExitSession}
         />
+      )}
+
+      {standaloneFile && (
+        <FileTransferPanel
+          open={true}
+          target={standaloneFile.target}
+          serverConfig={serverConfig}
+          authToken={user?.token || ''}
+          clientDisplayName={clientDisplayName}
+          password={standaloneFile.password}
+          onClose={() => setStandaloneFile(null)}
+        />
+      )}
+
+      {standaloneTerm && (
+        <FloatingTerminalManager
+          open={true}
+          spawnNonce={standaloneTerm.spawnNonce}
+          target={standaloneTerm.target}
+          serverConfig={serverConfig}
+          authToken={user?.token || ''}
+          clientDisplayName={clientDisplayName}
+          password={standaloneTerm.password}
+          osLogin={standaloneTerm.osLogin}
+          titlePrefix={standaloneTerm.titlePrefix}
+          onAllClosed={() => setStandaloneTerm(null)}
+        />
+      )}
+
+      {auxAuthPrompt && (
+        <div className="dialog-backdrop" onClick={() => setAuxAuthPrompt(null)}>
+          <form
+            className="dialog-card"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (auxAuthPrompt.rememberDevicePassword && auxAuthPrompt.devicePassword) {
+                savePeerPassword(auxAuthPrompt.entry.id, auxAuthPrompt.devicePassword);
+              }
+              const osLogin =
+                auxAuthPrompt.mode === 'terminal-admin' && auxAuthPrompt.osUsername.trim()
+                  ? {
+                      username: auxAuthPrompt.osUsername.trim(),
+                      password: auxAuthPrompt.osPassword,
+                    }
+                  : undefined;
+              launchStandaloneAux(
+                auxAuthPrompt.mode,
+                auxAuthPrompt.entry,
+                auxAuthPrompt.devicePassword,
+                osLogin,
+              );
+              setAuxAuthPrompt(null);
+            }}
+          >
+            <h2>
+              {auxAuthPrompt.mode === 'file'
+                ? '连接文件传输'
+                : auxAuthPrompt.mode === 'terminal-admin'
+                  ? '打开管理员终端 (Admin)'
+                  : '打开 Web 终端'}
+            </h2>
+            <p className="dialog-sub">
+              目标节点：{auxAuthPrompt.entry.alias || auxAuthPrompt.entry.hostname || auxAuthPrompt.entry.id} ({auxAuthPrompt.entry.id})
+            </p>
+            <div className="field-group">
+              <label>{t.devicePassword}</label>
+              <input
+                type="password"
+                value={auxAuthPrompt.devicePassword}
+                onChange={(e) =>
+                  setAuxAuthPrompt((p) => (p ? { ...p, devicePassword: e.target.value } : p))
+                }
+                placeholder="输入设备访问密码（已保存可留空或直接确认）"
+                autoFocus={auxAuthPrompt.mode !== 'terminal-admin' || !auxAuthPrompt.devicePassword}
+              />
+            </div>
+            {auxAuthPrompt.mode === 'terminal-admin' && (
+              <>
+                <div className="field-group">
+                  <label>系统管理员用户名（Windows 本地/域管理员）</label>
+                  <input
+                    type="text"
+                    value={auxAuthPrompt.osUsername}
+                    onChange={(e) =>
+                      setAuxAuthPrompt((p) => (p ? { ...p, osUsername: e.target.value } : p))
+                    }
+                    placeholder="Administrator"
+                    autoFocus={Boolean(auxAuthPrompt.devicePassword)}
+                  />
+                </div>
+                <div className="field-group">
+                  <label>系统管理员密码</label>
+                  <input
+                    type="password"
+                    value={auxAuthPrompt.osPassword}
+                    onChange={(e) =>
+                      setAuxAuthPrompt((p) => (p ? { ...p, osPassword: e.target.value } : p))
+                    }
+                    placeholder="输入该管理员账户系统密码"
+                  />
+                </div>
+              </>
+            )}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 13,
+                color: 'var(--md-text-2)',
+                marginBottom: 14,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={auxAuthPrompt.rememberDevicePassword}
+                onChange={(e) =>
+                  setAuxAuthPrompt((p) =>
+                    p ? { ...p, rememberDevicePassword: e.target.checked } : p,
+                  )
+                }
+                style={{ accentColor: 'var(--md-primary)' }}
+              />
+              <span>{t.rememberPassword}</span>
+            </label>
+            <div className="dialog-actions">
+              <button type="button" className="btn-ghost" onClick={() => setAuxAuthPrompt(null)}>
+                {t.cancel}
+              </button>
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={
+                  auxAuthPrompt.mode === 'terminal-admin' && !auxAuthPrompt.osUsername.trim()
+                }
+              >
+                {t.confirmConnect}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {showLogin && (
