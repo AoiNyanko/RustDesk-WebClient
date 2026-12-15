@@ -164,6 +164,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [remoteCursor, setRemoteCursor] = useState<string>('default');
   const [remoteCursorShape, setRemoteCursorShape] = useState<RemoteCursorShape | null>(null);
   const [remoteCursorPos, setRemoteCursorPos] = useState<{ x: number; y: number } | null>(null);
+  const [localCursorClientPos, setLocalCursorClientPos] = useState<{ x: number; y: number } | null>(null);
+  const [cursorSource, setCursorSource] = useState<'local' | 'remote'>('remote');
   const [showRemoteCursor, setShowRemoteCursor] = useState(true);
   const [blockInput, setBlockInput] = useState(false);
   const [chroma444, setChroma444] = useState(false);
@@ -312,6 +314,9 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     setKeyboardAllowed(true);
     setPolicyStatus(null);
     setRemoteCursor('default');
+    setRemoteCursorPos(null);
+    setLocalCursorClientPos(null);
+    setCursorSource('remote');
     activeTouchesRef.current.clear();
 
     const effectiveTarget: ConnectTarget = {
@@ -414,6 +419,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         },
         onCursorPosition: (x, y) => {
           setRemoteCursorPos({ x, y });
+          setCursorSource('remote');
         },
         onAudioQualityStatus: (status) => {
           setAudioQualityStatus(status);
@@ -633,6 +639,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         }
         return;
       }
+      setLocalCursorClientPos({ x: e.clientX, y: e.clientY });
+      setCursorSource('local');
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
       sessionRef.current?.sendMouseMove(x, y);
       return;
@@ -907,7 +915,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             className="icon-btn"
             style={
               touchMode === 'native'
-                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
             title={
@@ -967,7 +975,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             className="icon-btn"
             style={
               pointerLocked
-                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
             title={pointerLocked ? t.pointerLockActive : t.pointerLock}
@@ -1038,7 +1046,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             className={`icon-btn ${showFiles ? 'is-active' : ''}`}
             style={
               showFiles
-                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
             title="文件传输"
@@ -1054,7 +1062,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             className={`icon-btn ${terminalOpen ? 'is-active' : ''}`}
             style={
               terminalOpen
-                ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+                ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
             title="Web 终端（多窗口，不改地址栏 Hash）"
@@ -1129,13 +1137,12 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
       {showMenu && (
         <div
-          className="remote-hud"
+          className="remote-menu-popover"
           style={{
             top: 70,
             left: '50%',
             right: 'auto',
             transform: 'translateX(-50%)',
-            width: 320,
             maxHeight: 'calc(100vh - 96px)',
             overflowY: 'auto',
           }}
@@ -1216,8 +1223,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   gap: 8,
                   padding: '10px 12px',
                   borderRadius: 14,
-                  background: 'rgba(255,255,255,0.04)',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  background: 'var(--md-surface-container)',
+                  border: '1px solid var(--md-card-outline)',
                   fontSize: 12,
                 }}
               >
@@ -1248,7 +1255,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         padding: '0 8px',
                         borderRadius: 10,
                         border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-surface-container-high)',
+                        background: 'var(--md-field)',
+                        color: 'var(--md-text)',
                         fontSize: 12.5,
                       }}
                     />
@@ -1273,7 +1281,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         padding: '0 8px',
                         borderRadius: 10,
                         border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-surface-container-high)',
+                        background: 'var(--md-field)',
+                        color: 'var(--md-text)',
                         fontSize: 12.5,
                       }}
                     />
@@ -1338,7 +1347,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         padding: '0 8px',
                         borderRadius: 10,
                         border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-surface-container-high)',
+                        background: 'var(--md-field)',
+                        color: 'var(--md-text)',
                         fontSize: 12.5,
                       }}
                     />
@@ -1375,7 +1385,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         padding: '0 8px',
                         borderRadius: 10,
                         border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-surface-container-high)',
+                        background: 'var(--md-field)',
+                        color: 'var(--md-text)',
                         fontSize: 12.5,
                       }}
                     />
@@ -1464,10 +1475,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   gap: 6,
                   padding: '8px 10px',
                   borderRadius: 12,
-                  background: 'rgba(255,255,255,0.04)',
-                  border: '1px solid rgba(255,255,255,0.08)',
+                  background: 'var(--md-surface-container)',
+                  border: '1px solid var(--md-card-outline)',
                   fontSize: 12,
-                  position: 'relative',
+                  width: '100%',
+                  boxSizing: 'border-box',
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
@@ -1480,13 +1492,14 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       padding: '0 10px',
                       borderRadius: 8,
                       border: '1px solid var(--md-card-outline)',
-                      background: 'var(--md-surface-container-high)',
-                      color: 'inherit',
+                      background: 'var(--md-field)',
+                      color: 'var(--md-text)',
                       fontSize: 12,
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: 6,
                       cursor: 'pointer',
+                      flexShrink: 0,
                     }}
                   >
                     <span>{AUDIO_TIERS.find((x) => x.key === audioTier)?.label || audioTier}</span>
@@ -1501,8 +1514,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       gap: 2,
                       padding: 4,
                       borderRadius: 10,
-                      background: 'rgba(14, 17, 24, 0.98)',
-                      border: '1px solid rgba(255,255,255,0.12)',
+                      background: 'var(--md-surface)',
+                      border: '1px solid var(--md-card-outline)',
+                      width: '100%',
+                      boxSizing: 'border-box',
                     }}
                   >
                     {AUDIO_TIERS.map((tier) => {
@@ -1520,22 +1535,24 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                             sessionRef.current?.setAudioQuality(tier.key);
                           }}
                           style={{
+                            width: '100%',
                             border: 'none',
                             borderRadius: 7,
                             padding: '6px 8px',
-                            background: active ? 'rgba(138, 180, 248, 0.18)' : 'transparent',
-                            color: 'inherit',
+                            background: active ? 'var(--md-selected)' : 'transparent',
+                            color: active ? 'var(--md-on-selected)' : 'var(--md-text)',
                             textAlign: 'left',
                             cursor: 'pointer',
                             display: 'flex',
                             flexDirection: 'column',
                             gap: 2,
+                            whiteSpace: 'normal',
                           }}
                         >
                           <span style={{ fontSize: 12, fontWeight: active ? 600 : 500 }}>
                             {tier.label}
                           </span>
-                          <span style={{ fontSize: 10.5, color: 'var(--md-text-2)', lineHeight: 1.25 }}>
+                          <span style={{ fontSize: 10.5, color: 'var(--md-text-3)', lineHeight: 1.3 }}>
                             {tier.detail}
                           </span>
                         </button>
@@ -1544,7 +1561,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   </div>
                 )}
                 {audioQualityStatus && (
-                  <div style={{ fontSize: 11, color: 'var(--md-text-2)' }}>
+                  <div style={{ fontSize: 11, color: 'var(--md-text-2)', lineHeight: 1.35 }}>
                     {formatAudioStatusLine(audioQualityStatus)}
                   </div>
                 )}
@@ -1818,7 +1835,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         style={{
           ...canvasStyle,
           // When "Show Remote Cursor" is active, hide browser cursor so host dynamic cursor takes priority (no double cursor).
-          cursor: pointerLocked || (showRemoteCursor && remoteCursorPos) ? 'none' : remoteCursor,
+          cursor:
+            pointerLocked || (showRemoteCursor && (localCursorClientPos || remoteCursorPos))
+              ? 'none'
+              : remoteCursor,
           touchAction: 'none',
           transform:
             canvasZoom > 1.01
@@ -1830,6 +1850,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
+        onPointerLeave={() => setLocalCursorClientPos(null)}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
@@ -1957,17 +1978,30 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       {/* Remote dynamic cursor overlay (anytime when Show Remote Cursor is enabled; circle only as fallback) */}
       {connected &&
         showRemoteCursor &&
-        remoteCursorPos &&
         canvasRef.current &&
+        (pointerLocked ? Boolean(remoteCursorPos) : Boolean(localCursorClientPos || remoteCursorPos)) &&
         (() => {
-          const rect = canvasRef.current!.getBoundingClientRect();
-          const dispX = activeDisplay?.x || 0;
-          const dispY = activeDisplay?.y || 0;
-          const relX = (remoteCursorPos.x - dispX) / Math.max(1, logicalW);
-          const relY = (remoteCursorPos.y - dispY) / Math.max(1, logicalH);
-          if (relX < -0.05 || relX > 1.05 || relY < -0.05 || relY > 1.05) return null;
-          const px = rect.left + relX * rect.width;
-          const py = rect.top + relY * rect.height;
+          let px: number;
+          let py: number;
+          if (!pointerLocked && cursorSource === 'local' && localCursorClientPos) {
+            // Non-relative mode driven by local pointer: follow immediately with zero RTT lag
+            // (host intentionally suppresses echoing CursorPosition back to the driving conn for 300ms).
+            px = localCursorClientPos.x;
+            py = localCursorClientPos.y;
+          } else if (remoteCursorPos) {
+            // Relative mode, or remote physical mouse / program warp updated CursorPosition.
+            const rect = canvasRef.current!.getBoundingClientRect();
+            const dispX = activeDisplay?.x || 0;
+            const dispY = activeDisplay?.y || 0;
+            const relX = (remoteCursorPos.x - dispX) / Math.max(1, logicalW);
+            const relY = (remoteCursorPos.y - dispY) / Math.max(1, logicalH);
+            if (relX < -0.05 || relX > 1.05 || relY < -0.05 || relY > 1.05) return null;
+            px = rect.left + relX * rect.width;
+            py = rect.top + relY * rect.height;
+          } else {
+            return null;
+          }
+
           if (remoteCursorShape) {
             return (
               <img

@@ -1,4 +1,4 @@
-import type { QualitySelection } from '@/types';
+import type { QualitySelection, WorkspaceLayout } from '@/types';
 
 export type TouchInputMode = 'direct' | 'native' | 'trackpad';
 
@@ -46,6 +46,9 @@ export interface WebClientPreferences {
   defaultQuality: QualitySelection;
   customVideoPolicy: CustomVideoPolicyPrefs;
   toolbarPins: ToolbarPinPrefs;
+  /** 0 = hidden, -1 = show all, 5..18 = show N most recent entries on Connect page (default 5). */
+  recentHistoryLimit: number;
+  workspaceLayout: WorkspaceLayout;
 }
 
 const PREFS_KEY = 'rwc_preferences_v1';
@@ -77,6 +80,8 @@ const DEFAULT_PREFS: WebClientPreferences = {
   defaultQuality: 'balanced',
   customVideoPolicy: { ...DEFAULT_CUSTOM_POLICY },
   toolbarPins: { ...DEFAULT_TOOLBAR_PINS },
+  recentHistoryLimit: 5,
+  workspaceLayout: 'modern',
 };
 
 export function loadPreferences(): WebClientPreferences {
@@ -144,6 +149,15 @@ export function loadPreferences(): WebClientPreferences {
         touchMode: Boolean(tp.touchMode),
         keyboard: Boolean(tp.keyboard),
       },
+      recentHistoryLimit:
+        typeof parsed.recentHistoryLimit === 'number' &&
+        (parsed.recentHistoryLimit === 0 ||
+          parsed.recentHistoryLimit === -1 ||
+          (parsed.recentHistoryLimit >= 5 && parsed.recentHistoryLimit <= 18))
+          ? Math.round(parsed.recentHistoryLimit)
+          : DEFAULT_PREFS.recentHistoryLimit,
+      workspaceLayout:
+        parsed.workspaceLayout === 'classic-pc' ? 'classic-pc' : DEFAULT_PREFS.workspaceLayout,
     };
   } catch {
     return {

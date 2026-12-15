@@ -299,6 +299,8 @@ export class RustDeskWebSession {
 
   private relayHost = '';
   private fallbackTimer: number | null = null;
+  private initialFrameTimers: number[] = [];
+  private receivedAnyVideoFrame = false;
   private metricsTimer: number | null = null;
   private metricsTickCount = 0;
   private bytesInWindow = 0;
@@ -957,6 +959,7 @@ export class RustDeskWebSession {
           this.callbacks.onAudioQualityStatus?.(audioQualityStatus);
         }
         this.callbacks.onStatus('已连接', this.routeKind);
+        this.scheduleInitialFrameWatchdog();
       }
       return;
     }
@@ -1613,6 +1616,10 @@ export class RustDeskWebSession {
       if (!group || !Array.isArray(group.frames)) continue;
       for (const f of group.frames) {
         if (f.data instanceof Uint8Array && f.data.length > 0) {
+          if (!this.receivedAnyVideoFrame) {
+            this.receivedAnyVideoFrame = true;
+            this.clearInitialFrameWatchdog();
+          }
           this.renderer.feed(codec, f.data, Boolean(f.key), Number(f.pts || performance.now() * 1000));
         }
       }
@@ -1935,6 +1942,26 @@ export class RustDeskWebSession {
     });
   }
 
+  private clearInitialFrameWatchdog(): void {
+    for (const id of this.initialFrameTimers) {
+      window.clearTimeout(id);
+    }
+    this.initialFrameTimers = [];
+  }
+
+  private scheduleInitialFrameWatchdog(): void {
+    this.clearInitialFrameWatchdog();
+    this.receivedAnyVideoFrame = false;
+    for (const delayMs of [2500, 6000]) {
+      const tid = window.setTimeout(() => {
+        if (this.closed || !this.authenticated || this.receivedAnyVideoFrame) return;
+        rwcLog.warn('video', `No initial video frame after ${delayMs}ms; requesting refresh_video`);
+        this.requestRefresh();
+      }, delayMs);
+      this.initialFrameTimers.push(tid);
+    }
+  }
+
   private fail(message: string): void {
     rwcLog.error('session', `Session failed: ${message}`);
     this.callbacks.onError(message);
@@ -1955,6 +1982,7 @@ export class RustDeskWebSession {
     this.closed = true;
     rwcLog.info('session', `Closing session (remoteInitiated=${remoteInitiated}): ${reason}`);
     this.clearFallbackTimer();
+    this.clearInitialFrameWatchdog();
     if (this.metricsTimer !== null) {
       window.clearInterval(this.metricsTimer);
       this.metricsTimer = null;

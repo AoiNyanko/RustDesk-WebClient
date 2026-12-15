@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Clock,
   CloudOff,
@@ -12,9 +13,14 @@ import {
 import type { HistoryEntry } from '@/types';
 import type { I18nKey } from '@/i18n';
 
-interface HistoryViewProps {
+export interface HistoryCardsProps {
   t: Record<I18nKey, string>;
   entries: HistoryEntry[];
+  /** 0 = hidden, -1 = all, positive integer = cap visible count unless expanded */
+  limit?: number;
+  onlineStates?: Record<string, boolean>;
+  compact?: boolean;
+  onLimitChange?: (next: number) => void;
   onConnect: (id: string, alias?: string) => void;
   onOpenFileTransfer: (entry: HistoryEntry) => void;
   onOpenTerminal: (entry: HistoryEntry, admin: boolean) => void;
@@ -35,7 +41,23 @@ function formatTime(ts: number): string {
   }
 }
 
-function OsPlatformBadge({ platform }: { platform?: string }) {
+function formatPrimaryTitle(item: HistoryEntry): string {
+  const user = (item.username || '').trim();
+  const host = (item.hostname || '').trim();
+  if (user && host) return `${user}@${host}`;
+  if (host) return host;
+  if (item.alias && item.alias.trim()) return item.alias.trim();
+  if (user) return user;
+  return item.id;
+}
+
+export function OsPlatformBadge({
+  platform,
+  online,
+}: {
+  platform?: string;
+  online?: boolean;
+}) {
   const p = (platform || '').toLowerCase();
   let bg = 'rgba(148, 163, 184, 0.16)';
   let fg = '#94a3b8';
@@ -44,7 +66,7 @@ function OsPlatformBadge({ platform }: { platform?: string }) {
 
   if (p.includes('win')) {
     bg = 'rgba(56, 189, 248, 0.16)';
-    fg = '#38bdf8';
+    fg = '#0284c7';
     title = platform || 'Windows';
     icon = (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -52,8 +74,8 @@ function OsPlatformBadge({ platform }: { platform?: string }) {
       </svg>
     );
   } else if (p.includes('mac') || p.includes('darwin') || p.includes('ios')) {
-    bg = 'rgba(226, 232, 240, 0.16)';
-    fg = '#e2e8f0';
+    bg = 'rgba(148, 163, 184, 0.18)';
+    fg = 'var(--md-text)';
     title = platform || 'macOS';
     icon = (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -62,16 +84,21 @@ function OsPlatformBadge({ platform }: { platform?: string }) {
     );
   } else if (p.includes('android')) {
     bg = 'rgba(74, 222, 128, 0.16)';
-    fg = '#4ade80';
+    fg = '#16a34a';
     title = platform || 'Android';
     icon = (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M17.6 9.48l1.84-3.18c.16-.31.04-.69-.26-.85-.29-.15-.65-.06-.83.22l-1.88 3.24a11.43 11.43 0 0 0-8.94 0L5.65 5.67c-.19-.28-.54-.37-.83-.22-.3.16-.42.54-.26.85l1.84 3.18C4.08 10.97 2.5 13.45 2.5 16.3h19c0-2.85-1.58-5.33-3.9-6.82zM8.5 14a1 1 0 1 1 0-2 1 1 0 0 1 0 2zm7 0a1 1 0 1 1 0-2 1 1 0 0 1 0 2z" />
       </svg>
     );
-  } else if (p.includes('linux') || p.includes('ubuntu') || p.includes('debian') || p.includes('arch')) {
-    bg = 'rgba(251, 191, 36, 0.16)';
-    fg = '#fbbf24';
+  } else if (
+    p.includes('linux') ||
+    p.includes('ubuntu') ||
+    p.includes('debian') ||
+    p.includes('arch')
+  ) {
+    bg = 'rgba(251, 191, 36, 0.18)';
+    fg = '#d97706';
     title = platform || 'Linux';
     icon = (
       <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -82,10 +109,17 @@ function OsPlatformBadge({ platform }: { platform?: string }) {
 
   return (
     <div
-      title={title}
+      title={
+        online === true
+          ? `${title} · 在线`
+          : online === false
+            ? `${title} · 离线（仍可尝试连接）`
+            : title
+      }
       style={{
-        width: 36,
-        height: 36,
+        position: 'relative',
+        width: 38,
+        height: 38,
         borderRadius: 10,
         background: bg,
         color: fg,
@@ -96,239 +130,339 @@ function OsPlatformBadge({ platform }: { platform?: string }) {
       }}
     >
       {icon}
+      {typeof online === 'boolean' && (
+        <span
+          style={{
+            position: 'absolute',
+            right: -2,
+            bottom: -2,
+            width: 10,
+            height: 10,
+            borderRadius: '50%',
+            background: online ? '#22c55e' : '#94a3b8',
+            border: '2px solid var(--md-surface)',
+            boxSizing: 'border-box',
+          }}
+        />
+      )}
     </div>
   );
 }
 
-export const HistoryView: React.FC<HistoryViewProps> = ({
+interface PortalMenuState {
+  entry: HistoryEntry;
+  top: number;
+  left: number;
+}
+
+export const HistoryView: React.FC<HistoryCardsProps> = ({
   t,
   entries,
+  limit = 5,
+  onlineStates = {},
+  compact = false,
+  onLimitChange,
   onConnect,
   onOpenFileTransfer,
   onOpenTerminal,
   onRemove,
   onClearAll,
 }) => {
-  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [expandedAll, setExpandedAll] = useState(false);
+  const [menuState, setMenuState] = useState<PortalMenuState | null>(null);
 
   useEffect(() => {
-    if (!openMenuId) return;
-    const onDocClick = () => setOpenMenuId(null);
-    window.addEventListener('click', onDocClick);
-    return () => window.removeEventListener('click', onDocClick);
-  }, [openMenuId]);
+    if (!menuState) return;
+    const close = () => setMenuState(null);
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [menuState]);
+
+  if (limit === 0) return null;
+
+  const effectiveLimit = expandedAll || limit < 0 ? entries.length : limit;
+  const visibleEntries = entries.slice(0, effectiveLimit);
+  const hasMore = entries.length > visibleEntries.length;
+
+  const openMenuAt = (entry: HistoryEntry, button: HTMLElement) => {
+    const rect = button.getBoundingClientRect();
+    const menuW = 176;
+    const menuH = 212;
+    const left = Math.max(8, Math.min(window.innerWidth - menuW - 8, rect.right - menuW));
+    const openUp = rect.bottom + menuH + 12 > window.innerHeight;
+    const top = openUp ? Math.max(8, rect.top - menuH - 4) : rect.bottom + 4;
+    setMenuState((prev) => (prev?.entry.id === entry.id ? null : { entry, top, left }));
+  };
 
   return (
-    <section>
-      <div className="page-header">
-        <div className="page-title-group">
-          <h2>{t.navHistory}</h2>
+    <section className={`history-section ${compact ? 'is-compact' : ''}`}>
+      <div className="page-header" style={{ marginBottom: 12 }}>
+        <div className="page-title-group" style={{ flexWrap: 'wrap' }}>
+          <h3 style={{ margin: 0, fontSize: 16, fontWeight: 520 }}>{t.recentLocal}</h3>
           <span className="status-pill">
             <CloudOff size={12} />
             {t.historyLocalTag}
           </span>
         </div>
 
-        {entries.length > 0 && (
-          <div className="page-tools">
-            <button type="button" className="btn-danger" onClick={onClearAll}>
-              <Trash2 size={15} />
+        <div className="page-tools">
+          {onLimitChange && (
+            <select
+              value={limit}
+              onChange={(e) => {
+                setExpandedAll(false);
+                onLimitChange(Number(e.target.value));
+              }}
+              title="显示最近连接数量"
+              style={{
+                height: 30,
+                padding: '0 10px',
+                borderRadius: 9999,
+                border: '1px solid var(--md-card-outline)',
+                background: 'var(--md-surface)',
+                color: 'var(--md-text)',
+                fontSize: 12,
+                outline: 'none',
+              }}
+            >
+              <option value={5}>最近 5 个</option>
+              {[6, 8, 10, 12, 15, 18].map((n) => (
+                <option key={n} value={n}>
+                  最近 {n} 个
+                </option>
+              ))}
+              <option value={-1}>显示全部</option>
+              <option value={0}>不显示</option>
+            </select>
+          )}
+          {entries.length > 0 && (
+            <button
+              type="button"
+              className="btn-danger"
+              style={{ height: 30, padding: '0 10px', fontSize: 12 }}
+              onClick={onClearAll}
+            >
+              <Trash2 size={13} />
               <span>{t.clearHistory}</span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {entries.length === 0 ? (
-        <div className="empty-state">
-          <Clock size={30} />
-          <h3>{t.noHistory}</h3>
-          <p>{t.noHistoryHint}</p>
+        <div className="empty-state" style={{ padding: '28px 16px' }}>
+          <Clock size={26} />
+          <h3 style={{ fontSize: 15 }}>{t.noHistory}</h3>
+          <p style={{ fontSize: 13 }}>{t.noHistoryHint}</p>
         </div>
       ) : (
-        <div className="peer-grid">
-          {entries.map((item) => {
-            const userHost =
-              item.username && item.hostname
-                ? `${item.username}@${item.hostname}`
-                : item.alias || item.hostname || item.username || item.id;
-            const subLabel =
-              item.alias && item.alias !== userHost && item.alias !== item.id
-                ? `${item.id} · ${item.alias}`
-                : item.id;
-            const menuOpen = openMenuId === item.id;
+        <>
+          <div className={`peer-grid ${compact ? 'is-compact-grid' : ''}`}>
+            {visibleEntries.map((item) => {
+              const primaryTitle = formatPrimaryTitle(item);
+              const online = item.id in onlineStates ? onlineStates[item.id] : undefined;
 
-            return (
-              <div
-                key={item.id}
-                className="peer-card"
-                style={{ position: 'relative', overflow: 'visible' }}
-                onDoubleClick={() => onConnect(item.id, item.alias || item.hostname)}
-              >
-                <div className="peer-card-top" style={{ alignItems: 'center', gap: 10 }}>
-                  <OsPlatformBadge platform={item.platform} />
-                  <div className="peer-card-title" style={{ minWidth: 0, flex: 1 }}>
-                    <div
-                      className="peer-name"
-                      title={userHost}
-                      style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {userHost}
+              return (
+                <div
+                  key={item.id}
+                  className="peer-card"
+                  style={{ cursor: 'pointer' }}
+                  onDoubleClick={() => onConnect(item.id, item.alias || item.hostname)}
+                >
+                  <div className="peer-card-top" style={{ alignItems: 'center', gap: 10 }}>
+                    <OsPlatformBadge platform={item.platform} online={online} />
+                    <div className="peer-card-title" style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        className="peer-name"
+                        title={primaryTitle}
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {primaryTitle}
+                      </div>
+                      <div
+                        className="peer-id"
+                        title={item.id}
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {item.id}
+                      </div>
                     </div>
-                    <div
-                      className="peer-id"
-                      style={{
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                    >
-                      {subLabel}
-                    </div>
-                  </div>
-                  <div style={{ position: 'relative', flexShrink: 0 }}>
                     <button
                       type="button"
                       className="icon-btn"
                       title="更多操作"
+                      style={{ flexShrink: 0 }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setOpenMenuId((prev) => (prev === item.id ? null : item.id));
+                        openMenuAt(item, e.currentTarget);
                       }}
                     >
                       <MoreVertical size={16} />
                     </button>
-
-                    {menuOpen && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        style={{
-                          position: 'absolute',
-                          top: 'calc(100% + 4px)',
-                          right: 0,
-                          minWidth: 168,
-                          padding: 6,
-                          borderRadius: 12,
-                          background: 'var(--md-surface-container-high, #1e222d)',
-                          border: '1px solid var(--md-card-outline, rgba(255,255,255,0.14))',
-                          boxShadow: '0 12px 32px rgba(0,0,0,0.45)',
-                          zIndex: 60,
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 2,
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            onConnect(item.id, item.alias || item.hostname);
-                          }}
-                          style={menuItemStyle}
-                        >
-                          <Monitor size={14} />
-                          <span>连接</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            onOpenFileTransfer(item);
-                          }}
-                          style={menuItemStyle}
-                        >
-                          <FolderOpen size={14} />
-                          <span>传输文件</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            onOpenTerminal(item, false);
-                          }}
-                          style={menuItemStyle}
-                        >
-                          <TerminalSquare size={14} />
-                          <span>终端</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            onOpenTerminal(item, true);
-                          }}
-                          style={menuItemStyle}
-                        >
-                          <Shield size={14} />
-                          <span>终端 (Admin)</span>
-                        </button>
-                        <div
-                          style={{
-                            height: 1,
-                            background: 'rgba(255,255,255,0.08)',
-                            margin: '4px 6px',
-                          }}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setOpenMenuId(null);
-                            onRemove(item.id);
-                          }}
-                          style={{ ...menuItemStyle, color: '#f28b82' }}
-                        >
-                          <Trash2 size={14} />
-                          <span>移除记录</span>
-                        </button>
-                      </div>
-                    )}
                   </div>
-                </div>
 
-                <div className="peer-meta" style={{ alignItems: 'center' }}>
-                  <span>{`${t.lastConnected} ${formatTime(item.lastConnectedAt)}`}</span>
-                  <span>{`${item.connectCount} ${t.connectCount}`}</span>
-                  {item.platform && <span>{item.platform}</span>}
-                </div>
-
-                <div className="peer-card-actions" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    {item.lastRoute && (
-                      <span
-                        className={`status-pill ${
-                          item.lastRoute === 'webrtc-p2p'
-                            ? 'is-webrtc'
-                            : item.lastRoute === 'wss-relay'
-                              ? 'is-relay'
-                              : ''
-                        }`}
-                      >
-                        {item.lastRoute === 'webrtc-p2p'
-                          ? 'WebRTC P2P'
-                          : item.lastRoute === 'wss-relay'
-                            ? 'WSS Relay'
-                            : item.lastRoute}
-                      </span>
-                    )}
+                  <div className="peer-meta" style={{ alignItems: 'center' }}>
+                    <span>{`${t.lastConnected} ${formatTime(item.lastConnectedAt)}`}</span>
+                    <span>{`${item.connectCount} ${t.connectCount}`}</span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn-primary"
-                    style={{ height: 32, padding: '0 14px', fontSize: 13 }}
-                    onClick={() => onConnect(item.id, item.alias || item.hostname)}
+
+                  <div
+                    className="peer-card-actions"
+                    style={{ justifyContent: 'space-between', alignItems: 'center' }}
                   >
-                    {t.reconnect}
-                  </button>
+                    <div>
+                      {item.lastRoute && (
+                        <span
+                          className={`status-pill ${
+                            item.lastRoute === 'webrtc-p2p'
+                              ? 'is-webrtc'
+                              : item.lastRoute === 'wss-relay'
+                                ? 'is-relay'
+                                : ''
+                          }`}
+                        >
+                          {item.lastRoute === 'webrtc-p2p'
+                            ? 'WebRTC P2P'
+                            : item.lastRoute === 'wss-relay'
+                              ? 'WSS Relay'
+                              : item.lastRoute}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ height: 30, padding: '0 13px', fontSize: 12.5 }}
+                      onClick={() => onConnect(item.id, item.alias || item.hostname)}
+                    >
+                      {t.reconnect}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+
+          {hasMore && (
+            <div style={{ display: 'flex', justifyContent: 'center', marginTop: 12 }}>
+              <button
+                type="button"
+                className="gem-chip"
+                onClick={() => setExpandedAll(true)}
+              >
+                展开全部历史（共 {entries.length} 条）
+              </button>
+            </div>
+          )}
+        </>
       )}
+
+      {menuState &&
+        createPortal(
+          <div
+            className="peer-action-portal-menu"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              top: menuState.top,
+              left: menuState.left,
+              width: 176,
+              padding: 6,
+              borderRadius: 12,
+              background: 'var(--md-surface)',
+              color: 'var(--md-text)',
+              border: '1px solid var(--md-card-outline)',
+              boxShadow: 'var(--md-elev-2)',
+              zIndex: 9999,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                const entry = menuState.entry;
+                setMenuState(null);
+                onConnect(entry.id, entry.alias || entry.hostname);
+              }}
+              style={menuItemStyle}
+            >
+              <Monitor size={14} />
+              <span>连接</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const entry = menuState.entry;
+                setMenuState(null);
+                onOpenFileTransfer(entry);
+              }}
+              style={menuItemStyle}
+            >
+              <FolderOpen size={14} />
+              <span>传输文件</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const entry = menuState.entry;
+                setMenuState(null);
+                onOpenTerminal(entry, false);
+              }}
+              style={menuItemStyle}
+            >
+              <TerminalSquare size={14} />
+              <span>终端</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const entry = menuState.entry;
+                setMenuState(null);
+                onOpenTerminal(entry, true);
+              }}
+              style={menuItemStyle}
+            >
+              <Shield size={14} />
+              <span>终端 (Admin)</span>
+            </button>
+            <div
+              style={{
+                height: 1,
+                background: 'var(--md-line)',
+                margin: '4px 6px',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                const entry = menuState.entry;
+                setMenuState(null);
+                onRemove(entry.id);
+              }}
+              style={{ ...menuItemStyle, color: 'var(--md-red)' }}
+            >
+              <Trash2 size={14} />
+              <span>移除记录</span>
+            </button>
+          </div>,
+          document.body,
+        )}
     </section>
   );
 };

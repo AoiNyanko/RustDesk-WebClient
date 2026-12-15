@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
-  Clock,
   LogIn,
   LogOut,
   Menu,
@@ -60,21 +59,22 @@ import {
 } from '@/services/history';
 import { ConnectHero } from '@/components/ConnectHero';
 import { PeerGridView } from '@/components/PeerGridView';
-import { HistoryView } from '@/components/HistoryView';
 import { SettingsView } from '@/components/SettingsView';
 import { RemoteSessionView } from '@/components/RemoteSessionView';
 import { FileTransferPanel } from '@/components/FileTransferPanel';
 import { FloatingTerminalManager } from '@/components/FloatingTerminalManager';
 import { LoginDialog } from '@/components/LoginDialog';
 import { ServerConfigDialog } from '@/components/ServerConfigDialog';
+import { getOnlinePollIntervalMs, queryPeerOnlineStates } from '@/protocol/onlinePoller';
 
 const THEME_KEY = 'rwc_theme';
-const TAB_ROUTES: NavTab[] = ['connect', 'online', 'addressbook', 'history', 'settings'];
+const TAB_ROUTES: NavTab[] = ['connect', 'online', 'addressbook', 'settings'];
 
 function parseHashRoute(): { tab?: NavTab; peerId?: string } {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].replace(/^\/+|\/+$/g, '').trim();
   if (!raw) return { tab: 'connect' };
   const lower = raw.toLowerCase();
+  if (lower === 'history') return { tab: 'connect' };
   if (TAB_ROUTES.includes(lower as NavTab)) {
     return { tab: lower as NavTab };
   }
@@ -122,6 +122,7 @@ export const App: React.FC = () => {
   const [loadingPeers, setLoadingPeers] = useState(false);
 
   const [history, setHistory] = useState<HistoryEntry[]>(() => loadLocalHistory());
+  const [onlineStates, setOnlineStates] = useState<Record<string, boolean>>({});
   const [activeTarget, setActiveTarget] = useState<ConnectTarget | null>(null);
 
   // Standalone File Transfer / Terminal launched directly from History (never mutates URL HashLink)
@@ -152,6 +153,46 @@ export const App: React.FC = () => {
     root.setAttribute('lang', resolvedLocale);
     localStorage.setItem(THEME_KEY, theme);
   }, [theme, resolvedLocale]);
+
+  const historyIdsKey = useMemo(() => history.map((h) => h.id).join(','), [history]);
+
+  const pollHistoryOnline = useCallback(async () => {
+    const ids = historyIdsKey ? historyIdsKey.split(',').filter(Boolean) : [];
+    if (ids.length === 0) {
+      setOnlineStates({});
+      return;
+    }
+    try {
+      const states = await queryPeerOnlineStates(ids, serverConfig);
+      if (Object.keys(states).length > 0) {
+        setOnlineStates((prev) => ({ ...prev, ...states }));
+      }
+    } catch {
+      // Never block connecting or throw on transient HBBS online poll failures
+    }
+  }, [historyIdsKey, serverConfig]);
+
+  // Port PC peers_view.dart HBBS OnlineRequest polling (6s self-hosted / 20s public), paused in background or active session
+  useEffect(() => {
+    if (!historyIdsKey || activeTarget !== null) return;
+    let cancelled = false;
+    const run = () => {
+      if (cancelled || document.hidden) return;
+      void pollHistoryOnline();
+    };
+    run();
+    const intervalMs = getOnlinePollIntervalMs(serverConfig);
+    const timer = window.setInterval(run, intervalMs);
+    const onVis = () => {
+      if (!document.hidden) run();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [historyIdsKey, serverConfig, activeTarget, pollHistoryOnline]);
 
   const loadAccountData = useCallback(async (activeUser: UserProfile) => {
     setLoadingPeers(true);
@@ -389,12 +430,6 @@ export const App: React.FC = () => {
       icon: <BookMarked size={18} />,
       badge: user ? abPeers.length : undefined,
     },
-    {
-      id: 'history',
-      label: t.navHistory,
-      icon: <Clock size={18} />,
-      badge: history.length > 0 ? history.length : undefined,
-    },
     { id: 'settings', label: t.navSettings, icon: <Settings size={18} /> },
   ];
 
@@ -402,7 +437,6 @@ export const App: React.FC = () => {
     connect: t.navConnect,
     online: t.navOnline,
     addressbook: t.navAddressBook,
-    history: t.navHistory,
     settings: t.navSettings,
   };
 
@@ -454,12 +488,15 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
-            {user && (
+            {(user || history.length > 0) && (
               <button
                 type="button"
                 className="icon-btn"
                 title={t.refresh}
-                onClick={() => void loadAccountData(user)}
+                onClick={() => {
+                  if (user) void loadAccountData(user);
+                  void pollHistoryOnline();
+                }}
               >
                 <RefreshCw size={18} />
               </button>
@@ -505,9 +542,34 @@ export const App: React.FC = () => {
               t={t}
               serverConfig={serverConfig}
               recentHistory={history}
+              recentHistoryLimit={preferences.recentHistoryLimit}
+              onlineStates={onlineStates}
+              workspaceLayout={preferences.workspaceLayout}
               transport={transport}
+              user={user}
+              onlinePeers={onlinePeers}
+              abPeers={abPeers}
+              abTags={abTags}
+              loadingPeers={loadingPeers}
+              onRefreshPeers={() => {
+                if (user) void loadAccountData(user);
+                void pollHistoryOnline();
+              }}
+              onOpenLogin={() => setShowLogin(true)}
               onTransportChange={setTransport}
+              onRecentLimitChange={(next) => {
+                const updated: WebClientPreferences = {
+                  ...preferences,
+                  recentHistoryLimit: next,
+                };
+                setPreferences(updated);
+                savePreferences(updated);
+              }}
               onConnect={(id, alias) => startConnect(id, alias)}
+              onOpenFileTransfer={handleOpenHistoryFile}
+              onOpenTerminal={handleOpenHistoryTerminal}
+              onRemoveHistory={(id) => setHistory(removeLocalHistoryItem(id))}
+              onClearHistory={() => setHistory(clearLocalHistory())}
               onOpenServerConfig={() => setShowServerCfg(true)}
             />
           )}
@@ -536,18 +598,6 @@ export const App: React.FC = () => {
               onRefresh={() => user && void loadAccountData(user)}
               onConnect={(id, alias) => startConnect(id, alias)}
               onOpenLogin={() => setShowLogin(true)}
-            />
-          )}
-
-          {activeTab === 'history' && (
-            <HistoryView
-              t={t}
-              entries={history}
-              onConnect={(id, alias) => startConnect(id, alias)}
-              onOpenFileTransfer={handleOpenHistoryFile}
-              onOpenTerminal={handleOpenHistoryTerminal}
-              onRemove={(id) => setHistory(removeLocalHistoryItem(id))}
-              onClearAll={() => setHistory(clearLocalHistory())}
             />
           )}
 

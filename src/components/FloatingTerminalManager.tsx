@@ -477,6 +477,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
         return (
           <div
             key={win.id}
+            className="remote-terminal-frame"
             onPointerDown={() => focusWindow(win.id)}
             style={{
               ...style,
@@ -485,14 +486,14 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               background: '#11131a',
               border:
                 focusedId === win.id
-                  ? '1px solid rgba(138, 180, 248, 0.65)'
-                  : '1px solid rgba(255, 255, 255, 0.14)',
-              boxShadow: '0 18px 48px rgba(0, 0, 0, 0.58)',
+                  ? '1px solid var(--md-primary)'
+                  : '1px solid var(--md-card-outline)',
+              boxShadow: 'var(--md-elev-2)',
               overflow: 'hidden',
-              color: '#e6eaf2',
+              color: 'var(--md-text)',
             }}
           >
-            {/* Title bar */}
+            {/* Title bar (adapts to light/dark theme; terminal canvas below stays dark) */}
             <div
               onPointerDown={(e) => startDrag(win.id, e)}
               onDoubleClick={() => toggleMaximize(win.id)}
@@ -502,16 +503,16 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 display: 'flex',
                 alignItems: 'center',
                 gap: 8,
-                background: '#1a1e29',
-                borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+                background: 'var(--md-surface-container)',
+                borderBottom: '1px solid var(--md-line)',
                 cursor: isFs || isMax ? 'default' : 'grab',
                 userSelect: 'none',
                 flexShrink: 0,
               }}
             >
-              <TerminalSquare size={14} color="#8ab4f8" />
+              <TerminalSquare size={14} color="var(--md-primary)" />
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>{win.title}</span>
-              <span style={{ fontSize: 11, color: '#9aa4b8' }}>
+              <span style={{ fontSize: 11, color: 'var(--md-text-3)' }}>
                 {connStatus === 'connecting'
                   ? '连接中...'
                   : connStatus === 'error'
@@ -541,7 +542,8 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 }}
                 style={{
                   ...titleBtnStyle,
-                  background: showSnippets ? 'rgba(138,180,248,0.22)' : 'transparent',
+                  background: showSnippets ? 'var(--md-selected)' : 'transparent',
+                  color: showSnippets ? 'var(--md-on-selected)' : 'var(--md-text-2)',
                 }}
               >
                 <Bookmark size={13} />
@@ -586,7 +588,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                   e.stopPropagation();
                   closeWindow(win.id);
                 }}
-                style={{ ...titleBtnStyle, color: '#f28b82' }}
+                style={{ ...titleBtnStyle, color: 'var(--md-red)' }}
               >
                 <X size={14} />
               </button>
@@ -597,8 +599,8 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               <div
                 style={{
                   padding: '6px 10px',
-                  background: '#161a24',
-                  borderBottom: '1px solid rgba(255,255,255,0.08)',
+                  background: 'var(--md-surface)',
+                  borderBottom: '1px solid var(--md-line)',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 6,
@@ -612,7 +614,8 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                       style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        background: 'rgba(138, 180, 248, 0.14)',
+                        background: 'var(--md-accent-container)',
+                        color: 'var(--md-on-accent-container)',
                         borderRadius: 8,
                         padding: '2px 6px',
                         gap: 4,
@@ -626,7 +629,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                         style={{
                           background: 'none',
                           border: 'none',
-                          color: '#d2e3fc',
+                          color: 'inherit',
                           cursor: 'pointer',
                           padding: '1px 2px',
                           display: 'inline-flex',
@@ -645,7 +648,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                         style={{
                           background: 'none',
                           border: 'none',
-                          color: '#9aa4b8',
+                          color: 'var(--md-text-3)',
                           cursor: 'pointer',
                           padding: 0,
                           display: 'inline-flex',
@@ -677,14 +680,12 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                   <button
                     type="button"
                     onClick={addSnippet}
+                    className="btn-primary"
                     style={{
+                      height: 26,
                       padding: '0 10px',
                       borderRadius: 7,
-                      border: 'none',
-                      background: '#3b82f6',
-                      color: '#fff',
                       fontSize: 11.5,
-                      cursor: 'pointer',
                     }}
                   >
                     添加
@@ -693,7 +694,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               </div>
             )}
 
-            {/* xterm canvas mount */}
+            {/* xterm canvas mount (always dark interior) */}
             <div
               ref={(el) => {
                 if (el) containersRef.current.set(win.id, el);
@@ -703,6 +704,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 padding: '6px 8px',
                 overflow: 'hidden',
                 minHeight: 0,
+                background: '#11131a',
               }}
             />
 
@@ -750,15 +752,15 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 gap: 6,
                 padding: '6px 12px',
                 borderRadius: 999,
-                border: '1px solid rgba(138, 180, 248, 0.5)',
-                background: 'rgba(17, 19, 26, 0.92)',
-                color: '#e6eaf2',
+                border: '1px solid var(--md-primary)',
+                background: 'var(--md-surface)',
+                color: 'var(--md-text)',
                 fontSize: 12,
                 cursor: 'pointer',
-                boxShadow: '0 6px 18px rgba(0, 0, 0, 0.4)',
+                boxShadow: 'var(--md-elev-2)',
               }}
             >
-              <TerminalSquare size={13} color="#8ab4f8" />
+              <TerminalSquare size={13} color="var(--md-primary)" />
               <span>{w.title}</span>
             </button>
           ))}
@@ -774,7 +776,7 @@ const titleBtnStyle: React.CSSProperties = {
   borderRadius: 6,
   border: 'none',
   background: 'transparent',
-  color: '#cbd5e1',
+  color: 'var(--md-text-2)',
   display: 'inline-flex',
   alignItems: 'center',
   justifyContent: 'center',
@@ -786,9 +788,9 @@ const snippetInputStyle: React.CSSProperties = {
   width: 96,
   padding: '0 8px',
   borderRadius: 7,
-  border: '1px solid rgba(255,255,255,0.12)',
-  background: '#11131a',
-  color: '#e6eaf2',
+  border: '1px solid var(--md-card-outline)',
+  background: 'var(--md-field)',
+  color: 'var(--md-text)',
   fontSize: 11.5,
   outline: 'none',
 };

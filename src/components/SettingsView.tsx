@@ -96,6 +96,68 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </button>
           </div>
         </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>工作台连接页样式</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              可选切换 RustDesk PC 经典布局（保留全部 Web 功能）
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className={`gem-chip ${preferences.workspaceLayout === 'modern' ? 'is-active' : ''}`}
+              onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'modern' })}
+            >
+              现代 Web（默认）
+            </button>
+            <button
+              type="button"
+              className={`gem-chip ${preferences.workspaceLayout === 'classic-pc' ? 'is-active' : ''}`}
+              onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'classic-pc' })}
+            >
+              RustDesk PC 风格
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>快速连接最近记录显示数量</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              默认 5 条，支持 6~18 条、全部或隐藏
+            </div>
+          </div>
+          <select
+            value={preferences.recentHistoryLimit}
+            onChange={(e) =>
+              onPreferencesChange({
+                ...preferences,
+                recentHistoryLimit: Number(e.target.value),
+              })
+            }
+            style={{
+              height: 36,
+              padding: '0 14px',
+              borderRadius: 9999,
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-surface-container-high)',
+              color: 'var(--md-text)',
+              fontSize: 13.5,
+              outline: 'none',
+            }}
+          >
+            <option value={0}>不显示</option>
+            <option value={5}>最近 5 条（默认）</option>
+            {[6, 7, 8, 9, 10, 12, 14, 16, 18].map((n) => (
+              <option key={n} value={n}>
+                最近 {n} 条
+              </option>
+            ))}
+            <option value={-1}>显示全部</option>
+          </select>
+        </div>
       </div>
 
       <div className="gem-card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>

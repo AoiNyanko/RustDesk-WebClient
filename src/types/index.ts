@@ -1,6 +1,8 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type NavTab = 'connect' | 'online' | 'addressbook' | 'history' | 'settings';
+export type NavTab = 'connect' | 'online' | 'addressbook' | 'settings';
+
+export type WorkspaceLayout = 'modern' | 'classic-pc';
 
 export type TransportPreference = 'auto' | 'webrtc' | 'ws';
 

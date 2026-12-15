@@ -302,6 +302,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
 
   return (
     <div
+      className="remote-panel-surface"
       style={{
         position: 'fixed',
         top: 66,
@@ -310,13 +311,13 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
         height: 'min(580px, calc(100vh - 90px))',
         zIndex: 520,
         borderRadius: 16,
-        background: 'rgba(18, 21, 29, 0.96)',
-        border: '1px solid rgba(255, 255, 255, 0.14)',
-        boxShadow: '0 18px 48px rgba(0, 0, 0, 0.56)',
+        background: 'var(--md-surface)',
+        border: '1px solid var(--md-card-outline)',
+        boxShadow: 'var(--md-elev-2)',
         backdropFilter: 'blur(16px)',
         display: 'flex',
         flexDirection: 'column',
-        color: '#e6eaf2',
+        color: 'var(--md-text)',
         overflow: 'hidden',
       }}
     >
@@ -327,12 +328,13 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           display: 'flex',
           alignItems: 'center',
           gap: 8,
-          borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+          background: 'var(--md-surface-container)',
+          borderBottom: '1px solid var(--md-line)',
         }}
       >
-        <HardDrive size={15} color="#8ab4f8" />
+        <HardDrive size={15} color="var(--md-primary)" />
         <span style={{ fontWeight: 600, fontSize: 13.5 }}>远端文件传输</span>
-        <span style={{ fontSize: 11.5, color: '#9aa4b8' }}>
+        <span style={{ fontSize: 11.5, color: 'var(--md-text-3)' }}>
           {status === 'connecting' ? '连接中...' : status === 'ready' ? '已就绪' : '异常'}
         </span>
         <div style={{ flex: 1 }} />
@@ -372,7 +374,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           style={{
             border: 'none',
             background: 'transparent',
-            color: '#cbd5e1',
+            color: 'var(--md-text-2)',
             cursor: 'pointer',
             display: 'inline-flex',
           }}
@@ -388,7 +390,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           display: 'flex',
           gap: 6,
           alignItems: 'center',
-          borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+          borderBottom: '1px solid var(--md-line)',
         }}
       >
         <button
@@ -434,9 +436,9 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               height: 28,
               padding: '0 10px',
               borderRadius: 8,
-              border: '1px solid rgba(138, 180, 248, 0.55)',
-              background: 'rgba(255, 255, 255, 0.07)',
-              color: '#e6eaf2',
+              border: '1px solid var(--md-primary)',
+              background: 'var(--md-field)',
+              color: 'var(--md-text)',
               fontSize: 12,
               outline: 'none',
             }}
@@ -456,8 +458,8 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               height: 28,
               padding: '0 6px',
               borderRadius: 8,
-              border: '1px solid rgba(255, 255, 255, 0.14)',
-              background: 'rgba(255, 255, 255, 0.04)',
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-surface-container)',
               display: 'flex',
               alignItems: 'center',
               gap: 2,
@@ -478,7 +480,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                   style={{
                     border: 'none',
                     background: 'transparent',
-                    color: idx === arr.length - 1 ? '#e6eaf2' : '#9aa4b8',
+                    color: idx === arr.length - 1 ? 'var(--md-text)' : 'var(--md-text-2)',
                     fontWeight: idx === arr.length - 1 ? 600 : 400,
                     fontSize: 12,
                     padding: '2px 5px',
@@ -490,7 +492,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                   {crumb.label}
                 </button>
                 {idx < arr.length - 1 && (
-                  <ChevronRight size={12} color="#64748b" style={{ flexShrink: 0 }} />
+                  <ChevronRight size={12} color="var(--md-text-3)" style={{ flexShrink: 0 }} />
                 )}
               </React.Fragment>
             ))}
@@ -512,7 +514,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               style={{
                 border: 'none',
                 background: 'transparent',
-                color: '#9aa4b8',
+                color: 'var(--md-text-3)',
                 cursor: 'pointer',
                 display: 'inline-flex',
                 padding: 3,
@@ -536,7 +538,15 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
       </div>
 
       {creatingDir && (
-        <div style={{ padding: '6px 12px', display: 'flex', gap: 6, background: 'rgba(255,255,255,0.03)' }}>
+        <div
+          style={{
+            padding: '6px 12px',
+            display: 'flex',
+            gap: 6,
+            background: 'var(--md-surface-container)',
+            borderBottom: '1px solid var(--md-line)',
+          }}
+        >
           <input
             type="text"
             placeholder="新文件夹名称"
@@ -550,9 +560,9 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               height: 26,
               padding: '0 8px',
               borderRadius: 7,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: '#11131a',
-              color: '#e6eaf2',
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-field)',
+              color: 'var(--md-text)',
               fontSize: 12,
             }}
           />
@@ -572,9 +582,9 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           style={{
             padding: '6px 12px',
             fontSize: 11.5,
-            color: errorMsg ? '#f28b82' : '#8ab4f8',
-            background: 'rgba(255, 255, 255, 0.04)',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+            color: errorMsg ? 'var(--md-red)' : 'var(--md-primary)',
+            background: 'var(--md-surface-container)',
+            borderBottom: '1px solid var(--md-line)',
           }}
         >
           {errorMsg || transferMsg}
@@ -584,11 +594,11 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
       {/* File list */}
       <div style={{ flex: 1, overflowY: 'auto', padding: '4px 6px' }}>
         {loading ? (
-          <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: '#9aa4b8' }}>
+          <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--md-text-3)' }}>
             正在读取目录...
           </div>
         ) : entries.length === 0 ? (
-          <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: '#9aa4b8' }}>
+          <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--md-text-3)' }}>
             空目录
           </div>
         ) : (
@@ -611,11 +621,11 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                 }}
               >
                 {entry.entryType === 3 ? (
-                  <HardDrive size={15} color="#8ab4f8" />
+                  <HardDrive size={15} color="var(--md-primary)" />
                 ) : isDir ? (
-                  <Folder size={15} color="#fdd663" />
+                  <Folder size={15} color="#d97706" />
                 ) : (
-                  <File size={15} color="#9aa4b8" />
+                  <File size={15} color="var(--md-text-3)" />
                 )}
                 <span
                   style={{
@@ -625,13 +635,13 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                     whiteSpace: 'nowrap',
                   }}
                   onClick={() => {
-                    if (isDir) loadDir(joinRemotePath(currentPath, entry.name));
+                    if (isDir) loadDir(joinRemotePath(currentPath, entry.name, entry.entryType === 3));
                   }}
                 >
                   {entry.name}
                 </span>
                 {!isDir && (
-                  <span style={{ fontSize: 11, color: '#9aa4b8', flexShrink: 0 }}>
+                  <span style={{ fontSize: 11, color: 'var(--md-text-3)', flexShrink: 0 }}>
                     {formatBytes(entry.size)}
                   </span>
                 )}
@@ -643,7 +653,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                     style={{
                       border: 'none',
                       background: 'transparent',
-                      color: '#8ab4f8',
+                      color: 'var(--md-primary)',
                       cursor: 'pointer',
                       display: 'inline-flex',
                       padding: 3,
@@ -660,7 +670,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                     style={{
                       border: 'none',
                       background: 'transparent',
-                      color: '#f28b82',
+                      color: 'var(--md-red)',
                       cursor: 'pointer',
                       display: 'inline-flex',
                       padding: 3,
