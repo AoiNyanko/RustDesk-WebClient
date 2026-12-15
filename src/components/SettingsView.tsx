@@ -99,9 +99,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div>
-            <div style={{ fontWeight: 500 }}>工作台与连接栏样式</div>
+            <div style={{ fontWeight: 500 }}>{t.workspaceStyleLabel}</div>
             <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
-              切换 RustDesk PC 任一档位时，远控会话顶栏同步切换为 PC 风格连接栏（Full 档位额外把在线/地址簿整合至主页并隐藏侧栏冗余项）
+              {t.workspaceStyleDesc}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -110,30 +110,99 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               className={`gem-chip ${preferences.workspaceLayout === 'modern' ? 'is-active' : ''}`}
               onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'modern' })}
             >
-              现代 Web（默认）
+              {t.workspaceModern}
             </button>
             <button
               type="button"
               className={`gem-chip ${preferences.workspaceLayout === 'classic-pc' ? 'is-active' : ''}`}
               onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'classic-pc' })}
             >
-              RustDesk PC
+              {t.workspacePc}
             </button>
             <button
               type="button"
               className={`gem-chip ${preferences.workspaceLayout === 'classic-pc-full' ? 'is-active' : ''}`}
               onClick={() => onPreferencesChange({ ...preferences, workspaceLayout: 'classic-pc-full' })}
             >
-              RustDesk PC (Full)
+              {t.workspacePcFull}
+            </button>
+          </div>
+        </div>
+
+        {(preferences.workspaceLayout === 'classic-pc' ||
+          preferences.workspaceLayout === 'classic-pc-full') && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 16,
+              flexWrap: 'wrap',
+              padding: '10px 14px',
+              borderRadius: 14,
+              background: 'var(--md-surface-container)',
+              border: '1px solid var(--md-card-outline)',
+            }}
+          >
+            <div>
+              <div style={{ fontWeight: 500, fontSize: 13.5 }}>{t.pcMenuStyleLabel}</div>
+              <div style={{ fontSize: 12, color: 'var(--md-text-2)', marginTop: 2 }}>
+                {t.pcMenuStyleDesc}
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className={`gem-chip ${preferences.pcSessionMenuStyle === 'pc-list' ? 'is-active' : ''}`}
+                onClick={() =>
+                  onPreferencesChange({ ...preferences, pcSessionMenuStyle: 'pc-list' })
+                }
+              >
+                {t.pcMenuStyleList}
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${preferences.pcSessionMenuStyle === 'web-chips' ? 'is-active' : ''}`}
+                onClick={() =>
+                  onPreferencesChange({ ...preferences, pcSessionMenuStyle: 'web-chips' })
+                }
+              >
+                {t.pcMenuStyleChips}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.hudStyleLabel}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.hudStyleDesc}
+            </div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`gem-chip ${preferences.hudStyle === 'glass' ? 'is-active' : ''}`}
+              onClick={() => onPreferencesChange({ ...preferences, hudStyle: 'glass' })}
+            >
+              {t.hudStyleGlass}
+            </button>
+            <button
+              type="button"
+              className={`gem-chip ${preferences.hudStyle === 'pc-passthrough' ? 'is-active' : ''}`}
+              onClick={() => onPreferencesChange({ ...preferences, hudStyle: 'pc-passthrough' })}
+            >
+              {t.hudStylePassthrough}
             </button>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
           <div>
-            <div style={{ fontWeight: 500 }}>快速连接快捷胶囊数量</div>
+            <div style={{ fontWeight: 500 }}>{t.quickPillsLabel}</div>
             <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
-              仅限制搜索栏下方的快捷胶囊个数（默认 5 个，可设 6~18 个或隐藏），不影响下方完整历史卡片列表
+              {t.quickPillsDesc}
             </div>
           </div>
           <select
@@ -155,11 +224,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               outline: 'none',
             }}
           >
-            <option value={0}>不显示</option>
-            <option value={5}>最近 5 个（默认）</option>
+            <option value={0}>{t.quickPillsHidden}</option>
+            <option value={5}>{t.quickPillsDefault5}</option>
             {[6, 7, 8, 9, 10, 12, 14, 16, 18].map((n) => (
               <option key={n} value={n}>
-                最近 {n} 个
+                {`${t.quickPillsRecentPrefix}${n}${t.quickPillsRecentSuffix}`}
               </option>
             ))}
           </select>
@@ -237,21 +306,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
       <div className="gem-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div>
-          <div style={{ fontWeight: 500 }}>会话快捷栏自定义</div>
+          <div style={{ fontWeight: 500 }}>{t.toolbarPinsLabel}</div>
           <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
-            默认仅显示高频按钮；勾选后可固定到顶部悬浮栏（未勾选项目仍在设置面板内随时可用）
+            {t.toolbarPinsDesc}
           </div>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: 10 }}>
           {(
             [
-              ['fileTransfer', '文件传输'],
-              ['terminal', 'Web 终端'],
-              ['pointerLock', '相对鼠标'],
-              ['blockInput', '阻止远程输入'],
-              ['refresh', '刷新画面'],
-              ['touchMode', '触控模式（桌面端）'],
-              ['keyboard', '软键盘 / IME（桌面端）'],
+              ['fileTransfer', t.pinFileTransfer],
+              ['terminal', t.pinTerminal],
+              ['pointerLock', t.pinPointerLock],
+              ['blockInput', t.pinBlockInput],
+              ['refresh', t.pinRefresh],
+              ['touchMode', t.pinTouchMode],
+              ['keyboard', t.pinKeyboard],
             ] as const
           ).map(([key, label]) => (
             <label

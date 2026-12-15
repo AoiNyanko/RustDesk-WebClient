@@ -2,12 +2,18 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Ban,
+  Check,
+  CheckCircle2,
+  CheckSquare,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
+  Circle,
   Clipboard,
   Crosshair,
   Fingerprint,
   FolderOpen,
+  Globe,
   Hand,
   Keyboard,
   Maximize2,
@@ -20,6 +26,7 @@ import {
   RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
+  Square,
   TerminalSquare,
   Users,
   Volume2,
@@ -66,29 +73,32 @@ import { KvmClipboardDialog } from './KvmClipboardDialog';
 import { FloatingTerminalManager } from './FloatingTerminalManager';
 import { FileTransferPanel } from './FileTransferPanel';
 
-const AUDIO_TIERS = [
-  { key: 'follow', label: '跟随被控端', detail: '按被控端设定基线运行，不额外请求提升' },
-  { key: 'legacy', label: 'RustDesk 传统', detail: '24/48 kHz · 线性插值 · Opus LowDelay · ~64 kbps · 10 ms' },
-  { key: 'opus-low', label: 'Opus 低', detail: '48 kHz · Sinc · Opus LowDelay · 96 kbps · 20 ms' },
-  { key: 'opus-medium', label: 'Opus 中', detail: '48 kHz · Sinc · Opus Audio · 192 kbps · 20 ms' },
-  { key: 'opus-high', label: 'Opus 高', detail: '48 kHz · Sinc · Opus Audio (High) · 384 kbps · 20 ms' },
-  { key: 'opus-max', label: 'Opus 极高', detail: '48 kHz · Sinc · Opus Audio (High) · 510 kbps · 20 ms' },
-] as const;
+function getAudioTiers(t: Record<I18nKey, string>) {
+  return [
+    { key: 'follow', label: t.audioFollowHost, detail: t.audioFollowHostDetail },
+    { key: 'legacy', label: t.audioLegacy, detail: '24/48 kHz · Linear · Opus LowDelay · ~64 kbps · 10 ms' },
+    { key: 'opus-low', label: t.audioOpusLow, detail: '48 kHz · Sinc · Opus LowDelay · 96 kbps · 20 ms' },
+    { key: 'opus-medium', label: t.audioOpusMedium, detail: '48 kHz · Sinc · Opus Audio · 192 kbps · 20 ms' },
+    { key: 'opus-high', label: t.audioOpusHigh, detail: '48 kHz · Sinc · Opus Audio (High) · 384 kbps · 20 ms' },
+    { key: 'opus-max', label: t.audioOpusMax, detail: '48 kHz · Sinc · Opus Audio (High) · 510 kbps · 20 ms' },
+  ] as const;
+}
 
-function formatAudioStatusLine(st: AudioQualityStatus | null): string {
+function formatAudioStatusLine(st: AudioQualityStatus | null, t: Record<I18nKey, string>): string {
   if (!st) return '';
-  const eff = AUDIO_TIERS.find((x) => x.key === st.effective_tier)?.label || st.effective_tier;
+  const tiers = getAudioTiers(t);
+  const eff = tiers.find((x) => x.key === st.effective_tier)?.label || st.effective_tier;
   const inHz = st.input_sample_rate || 0;
   const outHz = st.encode_sample_rate || 48000;
   const fmtKhz = (hz: number) => (hz % 1000 === 0 ? `${hz / 1000} kHz` : `${(hz / 1000).toFixed(1)} kHz`);
   const ratePart =
     st.running && inHz > 0
       ? inHz === outHz
-        ? `${fmtKhz(outHz)} 直通`
-        : `${fmtKhz(inHz)}→${fmtKhz(outHz)} ${st.resampler === 'linear' ? '线性' : 'Sinc'}`
-      : `${fmtKhz(outHz)} · ${st.resampler === 'linear' ? '线性' : 'Sinc'}`;
-  const note = st.upgraded_by_host ? '（被控端档位更高，只升不降）' : '';
-  return `当前生效：${eff} · ${ratePart} · ${st.bitrate_kbps || 192} kbps${note}`;
+        ? `${fmtKhz(outHz)}`
+        : `${fmtKhz(inHz)}→${fmtKhz(outHz)} ${st.resampler === 'linear' ? 'Linear' : 'Sinc'}`
+      : `${fmtKhz(outHz)} · ${st.resampler === 'linear' ? 'Linear' : 'Sinc'}`;
+  const note = st.upgraded_by_host ? t.audioUpgradedByHostNote : '';
+  return `${t.audioEffectivePrefix}${eff} · ${ratePart} · ${st.bitrate_kbps || 192} kbps${note}`;
 }
 
 interface RemoteSessionViewProps {
@@ -137,11 +147,16 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [showAudioDropdown, setShowAudioDropdown] = useState(false);
   const [pcBarCollapsed, setPcBarCollapsed] = useState(false);
   const [pcDropdown, setPcDropdown] = useState<'none' | 'display' | 'input'>('none');
+  const [pcSubmenu, setPcSubmenu] = useState<
+    'none' | 'quality' | 'codec' | 'audio' | 'displays' | 'transport' | 'touch'
+  >('none');
   const [windowsSessions, setWindowsSessions] = useState<WindowsSessionsInfo | null>(null);
   const selectedWindowsSidRef = useRef<number | undefined>(undefined);
   const isPcSessionBar =
     preferences.workspaceLayout === 'classic-pc' ||
     preferences.workspaceLayout === 'classic-pc-full';
+  const isPcListMenu = isPcSessionBar && preferences.pcSessionMenuStyle === 'pc-list';
+  const audioTiers = getAudioTiers(t);
   const [isTouchDevice] = useState<boolean>(() =>
     typeof window !== 'undefined' &&
     Boolean(window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0),
@@ -448,7 +463,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           setConnected(false);
           setErrorText(null);
           setRemoteClosedReason(null);
-          setStatusText(`正在切换至 Windows 会话 #${sid} 并自动重连...`);
+          setStatusText(t.winSessionSwitching);
           window.setTimeout(() => {
             setSessionAttempt((n) => n + 1);
           }, 450);
@@ -910,9 +925,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               <button
                 type="button"
                 className={`pc-tb-btn ${pcDropdown === 'display' ? 'is-active' : ''}`}
-                title="显示 / 画质 / 编码 / 音频"
+                title={t.menuDisplay}
                 onClick={() => {
                   setPcDropdown((d) => (d === 'display' ? 'none' : 'display'));
+                  setPcSubmenu('none');
                   setShowAudioDropdown(false);
                 }}
               >
@@ -922,9 +938,12 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               <button
                 type="button"
                 className={`pc-tb-btn ${pcDropdown === 'input' ? 'is-active' : ''}`}
-                title="控制 / 剪贴板 / 相对鼠标 / Ctrl+Alt+Del"
+                title={t.menuControl}
                 style={{ position: 'relative' }}
-                onClick={() => setPcDropdown((d) => (d === 'input' ? 'none' : 'input'))}
+                onClick={() => {
+                  setPcDropdown((d) => (d === 'input' ? 'none' : 'input'));
+                  setPcSubmenu('none');
+                }}
               >
                 <Keyboard size={16} />
                 {unreadClip && (
@@ -945,7 +964,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               <button
                 type="button"
                 className={`pc-tb-btn ${showFiles ? 'is-active' : ''}`}
-                title="文件传输"
+                title={t.pinFileTransfer}
                 onClick={() => {
                   setShowFiles((v) => !v);
                   setPcDropdown('none');
@@ -958,7 +977,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 <button
                   type="button"
                   className={`pc-tb-btn ${terminalOpen ? 'is-active' : ''}`}
-                  title="Web 终端（多窗口，不改地址栏 Hash）"
+                  title={t.pinTerminal}
                   onClick={() => {
                     setTerminalOpen(true);
                     setTerminalSpawnNonce((n) => n + 1);
@@ -972,7 +991,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               <button
                 type="button"
                 className="pc-tb-btn"
-                title={isFullscreen ? '退出全屏' : '全屏'}
+                title={isFullscreen ? t.exitFullscreen : t.fullscreen}
                 onClick={handleToggleFullscreen}
               >
                 {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
@@ -994,10 +1013,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           <button
             type="button"
             className="pc-tb-handle"
-            title={pcBarCollapsed ? '展开连接栏' : '收起连接栏'}
+            title={pcBarCollapsed ? t.expandToolbar : t.collapseToolbar}
             onClick={() => {
               setPcBarCollapsed((v) => !v);
               setPcDropdown('none');
+              setPcSubmenu('none');
             }}
           >
             {pcBarCollapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
@@ -1177,7 +1197,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           <button
             type="button"
             className="icon-btn"
-            title="软键盘 / IME"
+            title={t.softKeyboard}
             onClick={() => imeInputRef.current?.focus()}
           >
             <Keyboard size={16} />
@@ -1187,7 +1207,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         <button
           type="button"
           className="icon-btn"
-          title={muted ? '取消静音' : '静音（主控+暂停音频流）'}
+          title={muted ? t.unmuteAudio : t.muteAudio}
           onClick={() => {
             sessionRef.current?.unlockAudio();
             setMuted((m) => {
@@ -1210,7 +1230,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 ? { background: 'rgba(242, 139, 130, 0.25)', color: '#f28b82' }
                 : undefined
             }
-            title={blockInput ? '恢复被控端本地输入' : '阻止被控端本地输入'}
+            title={blockInput ? t.unblockInput : t.blockInput}
             onClick={() => {
               const next = !blockInput;
               setBlockInput(next);
@@ -1230,7 +1250,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
-            title="文件传输"
+            title={t.pinFileTransfer}
             onClick={() => setShowFiles((v) => !v)}
           >
             <FolderOpen size={15} />
@@ -1246,7 +1266,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
-            title="Web 终端（多窗口，不改地址栏 Hash）"
+            title={t.pinTerminal}
             onClick={() => {
               setTerminalOpen(true);
               setTerminalSpawnNonce((n) => n + 1);
@@ -1261,10 +1281,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           className="icon-btn"
           style={
             showMenu
-              ? { background: 'var(--md-primary-container)', color: 'var(--md-on-primary-container)' }
+              ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
               : undefined
           }
-          title="画质 / 音频 / 工具菜单"
+          title={t.menuDisplay}
           onClick={() => {
             setShowMenu((v) => !v);
             setShowAudioDropdown(false);
@@ -1317,7 +1337,620 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       </div>
       )}
 
-      {isPcSessionBar && pcDropdown === 'input' && (
+      {/* RustDesk PC Vertical List Menus (when PC toolbar + pc-list style is active) */}
+      {isPcListMenu && pcDropdown === 'display' && (
+        <div className="pc-vmenu">
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => setScaleMode('original')}
+          >
+            {scaleMode === 'original' ? (
+              <CheckCircle2 size={15} color="var(--md-primary)" />
+            ) : (
+              <Circle size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{t.scaleOriginal}</span>
+          </button>
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => setScaleMode('fit')}
+          >
+            {scaleMode === 'fit' ? (
+              <CheckCircle2 size={15} color="var(--md-primary)" />
+            ) : (
+              <Circle size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{t.scaleFit}</span>
+          </button>
+
+          <div className="pc-vmenu-divider" />
+
+          {/* Quality submenu */}
+          <button
+            type="button"
+            className={`pc-vmenu-item ${pcSubmenu === 'quality' ? 'is-active' : ''}`}
+            onClick={() => setPcSubmenu((s) => (s === 'quality' ? 'none' : 'quality'))}
+          >
+            <SlidersHorizontal size={14} />
+            <span className="pc-vmenu-label">{t.menuQuality}</span>
+            <span className="pc-vmenu-trailing">
+              <ChevronRight
+                size={14}
+                style={{
+                  transform: pcSubmenu === 'quality' ? 'rotate(90deg)' : undefined,
+                  transition: 'transform 0.14s ease',
+                }}
+              />
+            </span>
+          </button>
+          {pcSubmenu === 'quality' && (
+            <div className="pc-vmenu-sub">
+              {(['balanced', 'best', 'low'] as QualityPreset[]).map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  className={`pc-vmenu-item ${qualityPref === q ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setQualityPref(q);
+                    savePreferences({
+                      ...preferences,
+                      defaultQuality: q,
+                      customVideoPolicy: customPolicy,
+                    });
+                    sessionRef.current?.setQualityPreset(q);
+                  }}
+                >
+                  {qualityPref === q ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                  <span className="pc-vmenu-label">
+                    {q === 'balanced'
+                      ? t.qualityBalanced
+                      : q === 'best'
+                        ? t.qualityBest
+                        : t.qualityLow}
+                  </span>
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`pc-vmenu-item ${qualityPref === 'custom' ? 'is-active' : ''}`}
+                onClick={() => setQualityPref('custom')}
+              >
+                {qualityPref === 'custom' ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                <span className="pc-vmenu-label">{t.qualityCustom}</span>
+              </button>
+              {qualityPref === 'custom' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '6px 4px', fontSize: 11.5 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 3, opacity: peerSupportsCustomPolicy ? 1 : 0.45 }}>
+                      <span style={{ color: 'var(--md-text-2)' }}>{t.minFps}</span>
+                      <input
+                        type="number"
+                        disabled={!peerSupportsCustomPolicy}
+                        min={5}
+                        max={customPolicy.unlockHighFps ? 240 : 120}
+                        value={customPolicy.minFps}
+                        onChange={(e) =>
+                          setCustomPolicy((p) => ({
+                            ...p,
+                            minFps: Math.max(5, Math.min(p.maxFps, Number(e.target.value) || 5)),
+                          }))
+                        }
+                        style={{ height: 26, padding: '0 6px', borderRadius: 7, border: '1px solid var(--md-card-outline)', background: 'var(--md-field)', color: 'var(--md-text)', fontSize: 12 }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <span style={{ color: 'var(--md-text-2)' }}>{t.maxFps}</span>
+                      <input
+                        type="number"
+                        min={customPolicy.minFps}
+                        max={customPolicy.unlockHighFps ? 240 : 120}
+                        value={customPolicy.maxFps}
+                        onChange={(e) => {
+                          const cap = customPolicy.unlockHighFps ? 240 : 120;
+                          setCustomPolicy((p) => ({
+                            ...p,
+                            maxFps: Math.max(p.minFps, Math.min(cap, Number(e.target.value) || 60)),
+                          }));
+                        }}
+                        style={{ height: 26, padding: '0 6px', borderRadius: 7, border: '1px solid var(--md-card-outline)', background: 'var(--md-field)', color: 'var(--md-text)', fontSize: 12 }}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <span style={{ color: 'var(--md-text-2)' }}>
+                        {t.targetBitrate}
+                        {!peerSupportsCustomPolicy
+                          ? ` [${t.legacyClientBitrateBadge} ${legacyBitratePercentForKbps(customPolicy.targetBitrateKbps, activeDisplay?.width || 1920, activeDisplay?.height || 1080)}%]`
+                          : ''}
+                      </span>
+                      <input
+                        type="number"
+                        min={MIN_CUSTOM_BITRATE_KBPS}
+                        max={MAX_CUSTOM_BITRATE_KBPS}
+                        step={500}
+                        value={customPolicy.targetBitrateKbps}
+                        onChange={(e) => {
+                          const v = Math.max(MIN_CUSTOM_BITRATE_KBPS, Math.min(MAX_CUSTOM_BITRATE_KBPS, Number(e.target.value) || MIN_CUSTOM_BITRATE_KBPS));
+                          setCustomPolicy((p) => ({
+                            ...p,
+                            targetBitrateKbps: v,
+                            referenceBitrateKbps: p.followTargetBitrate ? computeDefaultReferenceBitrate(v) : Math.min(v, p.referenceBitrateKbps),
+                          }));
+                        }}
+                        style={{ height: 26, padding: '0 6px', borderRadius: 7, border: '1px solid var(--md-card-outline)', background: 'var(--md-field)', color: 'var(--md-text)', fontSize: 12 }}
+                      />
+                    </label>
+                    <label style={{ display: 'flex', flexDirection: 'column', gap: 3, opacity: peerSupportsCustomPolicy ? 1 : 0.45 }}>
+                      <span style={{ color: 'var(--md-text-2)' }}>{t.referenceBitrate}</span>
+                      <input
+                        type="number"
+                        disabled={!peerSupportsCustomPolicy}
+                        min={200}
+                        max={customPolicy.targetBitrateKbps}
+                        step={500}
+                        value={customPolicy.referenceBitrateKbps}
+                        onChange={(e) => {
+                          const v = Math.max(200, Math.min(customPolicy.targetBitrateKbps, Number(e.target.value) || 200));
+                          setCustomPolicy((p) => ({ ...p, referenceBitrateKbps: v, followTargetBitrate: false }));
+                        }}
+                        style={{ height: 26, padding: '0 6px', borderRadius: 7, border: '1px solid var(--md-card-outline)', background: 'var(--md-field)', color: 'var(--md-text)', fontSize: 12 }}
+                      />
+                    </label>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={customPolicy.unlockHighFps}
+                        onChange={(e) => {
+                          const unlock = e.target.checked;
+                          setCustomPolicy((p) => ({
+                            ...p,
+                            unlockHighFps: unlock,
+                            maxFps: unlock ? p.maxFps : Math.min(120, p.maxFps),
+                            minFps: unlock ? p.minFps : Math.min(120, p.minFps),
+                          }));
+                        }}
+                        style={{ accentColor: 'var(--md-primary)' }}
+                      />
+                      <span>{t.unlock240Fps}</span>
+                    </label>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const effectiveRef = customPolicy.followTargetBitrate
+                          ? computeDefaultReferenceBitrate(customPolicy.targetBitrateKbps)
+                          : Math.min(customPolicy.targetBitrateKbps, customPolicy.referenceBitrateKbps);
+                        const normalizedPolicy: CustomVideoPolicyPrefs = {
+                          ...customPolicy,
+                          referenceBitrateKbps: effectiveRef,
+                        };
+                        setCustomPolicy(normalizedPolicy);
+                        savePreferences({
+                          ...preferences,
+                          defaultQuality: 'custom',
+                          customVideoPolicy: normalizedPolicy,
+                        });
+                        sessionRef.current?.setCustomVideoPolicy({
+                          targetBitrateKbps: normalizedPolicy.targetBitrateKbps,
+                          referenceBitrateKbps: normalizedPolicy.referenceBitrateKbps,
+                          minFps: normalizedPolicy.minFps,
+                          maxFps: normalizedPolicy.maxFps,
+                        });
+                      }}
+                    >
+                      {t.applyPolicy}
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Codec submenu */}
+          <button
+            type="button"
+            className={`pc-vmenu-item ${pcSubmenu === 'codec' ? 'is-active' : ''}`}
+            onClick={() => setPcSubmenu((s) => (s === 'codec' ? 'none' : 'codec'))}
+          >
+            <Palette size={14} />
+            <span className="pc-vmenu-label">{t.menuCodec}</span>
+            <span className="pc-vmenu-trailing">
+              <span>{codecPref === 'auto' ? 'Auto' : codecPref.toUpperCase()}</span>
+              <ChevronRight
+                size={14}
+                style={{
+                  transform: pcSubmenu === 'codec' ? 'rotate(90deg)' : undefined,
+                  transition: 'transform 0.14s ease',
+                }}
+              />
+            </span>
+          </button>
+          {pcSubmenu === 'codec' && (
+            <div className="pc-vmenu-sub">
+              {(['auto', 'av1', 'h265', 'h264', 'vp9'] as CodecPreference[]).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  className={`pc-vmenu-item ${codecPref === c ? 'is-active' : ''}`}
+                  onClick={() => {
+                    setCodecPref(c);
+                    sessionRef.current?.setCodecPreference(c);
+                  }}
+                >
+                  {codecPref === c ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                  <span className="pc-vmenu-label">{c === 'auto' ? t.codecAuto : c.toUpperCase()}</span>
+                </button>
+              ))}
+              {peerSupportsI444 && (
+                <button
+                  type="button"
+                  className={`pc-vmenu-item ${chroma444 ? 'is-active' : ''}`}
+                  onClick={() => {
+                    const next = !chroma444;
+                    setChroma444(next);
+                    sessionRef.current?.setChroma444(next);
+                  }}
+                >
+                  {chroma444 ? <CheckSquare size={14} color="var(--md-primary)" /> : <Square size={14} color="var(--md-text-3)" />}
+                  <span className="pc-vmenu-label">I444 (4:4:4)</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Audio quality submenu */}
+          {peerSupportsAudioQuality && (
+            <>
+              <button
+                type="button"
+                className={`pc-vmenu-item ${pcSubmenu === 'audio' ? 'is-active' : ''}`}
+                onClick={() => setPcSubmenu((s) => (s === 'audio' ? 'none' : 'audio'))}
+              >
+                <Volume2 size={14} />
+                <span className="pc-vmenu-label">{t.menuAudioQuality}</span>
+                <span className="pc-vmenu-trailing">
+                  <ChevronRight
+                    size={14}
+                    style={{
+                      transform: pcSubmenu === 'audio' ? 'rotate(90deg)' : undefined,
+                      transition: 'transform 0.14s ease',
+                    }}
+                  />
+                </span>
+              </button>
+              {pcSubmenu === 'audio' && (
+                <div className="pc-vmenu-sub">
+                  {audioTiers.map((tier) => {
+                    const active = tier.key === audioTier;
+                    return (
+                      <button
+                        key={tier.key}
+                        type="button"
+                        className={`pc-vmenu-item ${active ? 'is-active' : ''}`}
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 2, padding: '6px 8px' }}
+                        onClick={() => {
+                          setAudioTier(tier.key);
+                          try {
+                            window.localStorage.setItem(`rwc_audio_tier_${target.id}`, tier.key);
+                          } catch {}
+                          sessionRef.current?.setAudioQuality(tier.key);
+                        }}
+                      >
+                        <span style={{ fontSize: 12.5, fontWeight: active ? 600 : 500 }}>{tier.label}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--md-text-3)', lineHeight: 1.25 }}>{tier.detail}</span>
+                      </button>
+                    );
+                  })}
+                  {audioQualityStatus && (
+                    <div style={{ fontSize: 10.5, color: 'var(--md-text-2)', padding: '4px 6px 2px', lineHeight: 1.3 }}>
+                      {formatAudioStatusLine(audioQualityStatus, t)}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Multi-display submenu */}
+          {displays.length > 1 && (
+            <>
+              <button
+                type="button"
+                className={`pc-vmenu-item ${pcSubmenu === 'displays' ? 'is-active' : ''}`}
+                onClick={() => setPcSubmenu((s) => (s === 'displays' ? 'none' : 'displays'))}
+              >
+                <Monitor size={14} />
+                <span className="pc-vmenu-label">{t.menuDisplays}</span>
+                <span className="pc-vmenu-trailing">
+                  <span>{`#${currentDisplay + 1}/${displays.length}`}</span>
+                  <ChevronRight
+                    size={14}
+                    style={{
+                      transform: pcSubmenu === 'displays' ? 'rotate(90deg)' : undefined,
+                      transition: 'transform 0.14s ease',
+                    }}
+                  />
+                </span>
+              </button>
+              {pcSubmenu === 'displays' && (
+                <div className="pc-vmenu-sub">
+                  {displays.map((d, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      className={`pc-vmenu-item ${currentDisplay === idx ? 'is-active' : ''}`}
+                      onClick={() => {
+                        setCurrentDisplay(idx);
+                        sessionRef.current?.switchDisplay(idx);
+                      }}
+                    >
+                      {currentDisplay === idx ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                      <span className="pc-vmenu-label">{`#${idx + 1} (${d.width}×${d.height})`}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Transport hot-switch submenu */}
+          <button
+            type="button"
+            className={`pc-vmenu-item ${pcSubmenu === 'transport' ? 'is-active' : ''}`}
+            onClick={() => setPcSubmenu((s) => (s === 'transport' ? 'none' : 'transport'))}
+          >
+            <Globe size={14} />
+            <span className="pc-vmenu-label">{t.menuTransport}</span>
+            <span className="pc-vmenu-trailing">
+              <span>{routeLabel}</span>
+              <ChevronRight
+                size={14}
+                style={{
+                  transform: pcSubmenu === 'transport' ? 'rotate(90deg)' : undefined,
+                  transition: 'transform 0.14s ease',
+                }}
+              />
+            </span>
+          </button>
+          {pcSubmenu === 'transport' && (
+            <div className="pc-vmenu-sub">
+              <button
+                type="button"
+                className={`pc-vmenu-item ${route === 'webrtc-p2p' ? 'is-active' : ''}`}
+                disabled={!connected}
+                onClick={() => {
+                  onHotSwitchTransport('webrtc');
+                  setPcDropdown('none');
+                }}
+              >
+                {route === 'webrtc-p2p' ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                <span className="pc-vmenu-label">{t.hotSwitchWebRtc}</span>
+              </button>
+              <button
+                type="button"
+                className={`pc-vmenu-item ${route === 'wss-relay' ? 'is-active' : ''}`}
+                disabled={!connected}
+                onClick={() => {
+                  onHotSwitchTransport('ws');
+                  setPcDropdown('none');
+                }}
+              >
+                {route === 'wss-relay' ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                <span className="pc-vmenu-label">{t.hotSwitchWss}</span>
+              </button>
+            </div>
+          )}
+
+          <div className="pc-vmenu-divider" />
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            title={t.remoteCursorTitle}
+            onClick={() => {
+              const next = !showRemoteCursor;
+              setShowRemoteCursor(next);
+              sessionRef.current?.setShowRemoteCursor(next);
+            }}
+          >
+            {showRemoteCursor ? (
+              <CheckSquare size={15} color="var(--md-primary)" />
+            ) : (
+              <Square size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{t.remoteCursor}</span>
+          </button>
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => setShowHud((v) => !v)}
+          >
+            {showHud ? (
+              <CheckSquare size={15} color="var(--md-primary)" />
+            ) : (
+              <Square size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{t.qualityMonitorHud}</span>
+          </button>
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              sessionRef.current?.unlockAudio();
+              setMuted((m) => {
+                const next = !m;
+                sessionRef.current?.setAudioMuted(next);
+                sessionRef.current?.setHostAudioDisabled(next);
+                return next;
+              });
+            }}
+          >
+            {muted ? (
+              <CheckSquare size={15} color="var(--md-primary)" />
+            ) : (
+              <Square size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{t.muteAudio}</span>
+          </button>
+
+          <div className="pc-vmenu-divider" />
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              sessionRef.current?.requestRefresh();
+              setPcDropdown('none');
+            }}
+          >
+            <RefreshCw size={14} />
+            <span className="pc-vmenu-label">{t.refreshVideo}</span>
+          </button>
+        </div>
+      )}
+
+      {isPcListMenu && pcDropdown === 'input' && (
+        <div className="pc-vmenu">
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              setShowClipboard(true);
+              setUnreadClip(false);
+              setPcDropdown('none');
+            }}
+          >
+            <Clipboard size={14} />
+            <span className="pc-vmenu-label">{t.clipboardTitle}</span>
+            {unreadClip && (
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: 'var(--md-primary)',
+                }}
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              setPcDropdown('none');
+              if (pointerLocked) {
+                document.exitPointerLock?.();
+              } else {
+                canvasRef.current?.focus();
+                void (canvasRef.current as any)?.requestPointerLock?.();
+              }
+            }}
+          >
+            {pointerLocked ? (
+              <CheckSquare size={15} color="var(--md-primary)" />
+            ) : (
+              <Square size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{t.relativeMouse}</span>
+          </button>
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              const next = !blockInput;
+              setBlockInput(next);
+              sessionRef.current?.setBlockInput(next);
+            }}
+          >
+            {blockInput ? (
+              <CheckSquare size={15} color="var(--md-red)" />
+            ) : (
+              <Square size={15} color="var(--md-text-3)" />
+            )}
+            <span className="pc-vmenu-label">{blockInput ? t.unblockInput : t.blockInput}</span>
+          </button>
+
+          <button
+            type="button"
+            className={`pc-vmenu-item ${pcSubmenu === 'touch' ? 'is-active' : ''}`}
+            onClick={() => setPcSubmenu((s) => (s === 'touch' ? 'none' : 'touch'))}
+          >
+            <Hand size={14} />
+            <span className="pc-vmenu-label">{t.menuTouchMode}</span>
+            <span className="pc-vmenu-trailing">
+              <ChevronRight
+                size={14}
+                style={{
+                  transform: pcSubmenu === 'touch' ? 'rotate(90deg)' : undefined,
+                  transition: 'transform 0.14s ease',
+                }}
+              />
+            </span>
+          </button>
+          {pcSubmenu === 'touch' && (
+            <div className="pc-vmenu-sub">
+              {(['direct', 'native', 'trackpad'] as TouchInputMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`pc-vmenu-item ${touchMode === m ? 'is-active' : ''}`}
+                  disabled={m === 'native' && !peerSupportsMultiTouch}
+                  onClick={() => {
+                    if (touchMode === 'native' && m !== 'native') {
+                      activeTouchesRef.current.clear();
+                      sessionRef.current?.releaseAllInputs(currentDisplay);
+                    }
+                    setTouchMode(m);
+                  }}
+                >
+                  {touchMode === m ? <Check size={13} /> : <span style={{ width: 13 }} />}
+                  <span className="pc-vmenu-label">
+                    {m === 'direct' ? t.touchDirect : m === 'native' ? t.touchNative : t.touchTrackpad}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              setPcDropdown('none');
+              imeInputRef.current?.focus();
+            }}
+          >
+            <Keyboard size={14} />
+            <span className="pc-vmenu-label">{t.softKeyboard}</span>
+          </button>
+
+          <div className="pc-vmenu-divider" />
+
+          <button
+            type="button"
+            className="pc-vmenu-item"
+            onClick={() => {
+              sessionRef.current?.sendCtrlAltDel();
+              setPcDropdown('none');
+            }}
+          >
+            <ShieldAlert size={14} />
+            <span className="pc-vmenu-label">{t.sendCad}</span>
+          </button>
+        </div>
+      )}
+
+      {isPcSessionBar && !isPcListMenu && pcDropdown === 'input' && (
         <div
           className="remote-menu-popover"
           style={{
@@ -1330,7 +1963,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--md-text-2)' }}>控制与输入</div>
+            <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--md-text-2)' }}>{t.menuControl}</div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
@@ -1343,7 +1976,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <Clipboard size={12} />
-                <span>{t.clipboardTitle}{unreadClip ? ' · 新' : ''}</span>
+                <span>{t.clipboardTitle}</span>
               </button>
               <button
                 type="button"
@@ -1360,7 +1993,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <Crosshair size={12} />
-                <span>相对鼠标</span>
+                <span>{t.relativeMouse}</span>
               </button>
               <button
                 type="button"
@@ -1378,7 +2011,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <Ban size={12} />
-                <span>{blockInput ? '解除阻止输入' : '阻止输入'}</span>
+                <span>{blockInput ? t.unblockInput : t.blockInput}</span>
               </button>
               <button
                 type="button"
@@ -1408,7 +2041,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               >
                 <Hand size={12} />
                 <span>
-                  {touchMode === 'native' ? '原生触控' : touchMode === 'direct' ? '直触' : '触控板'}
+                  {touchMode === 'native' ? t.touchNative : touchMode === 'direct' ? t.touchDirect : t.touchTrackpad}
                 </span>
               </button>
               <button
@@ -1421,14 +2054,14 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <Keyboard size={12} />
-                <span>软键盘 / IME</span>
+                <span>{t.softKeyboard}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {((!isPcSessionBar && showMenu) || (isPcSessionBar && pcDropdown === 'display')) && (
+      {((!isPcSessionBar && showMenu) || (isPcSessionBar && !isPcListMenu && pcDropdown === 'display')) && (
         <div
           className="remote-menu-popover"
           style={{
@@ -1443,7 +2076,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {isPcSessionBar && displays.length > 1 && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                <span style={{ fontSize: 11.5, color: 'var(--md-text-2)' }}>显示器:</span>
+                <span style={{ fontSize: 11.5, color: 'var(--md-text-2)' }}>{`${t.menuDisplays}:`}</span>
                 {displays.map((d, idx) => (
                   <button
                     key={idx}
@@ -1625,13 +2258,13 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       <span>{t.targetBitrate}</span>
                       {!peerSupportsCustomPolicy && (
                         <span style={{ fontSize: 10.5, opacity: 0.78 }}>
-                          [传统客户端{' '}
+                          [{t.legacyClientBitrateBadge}{' '}
                           {legacyBitratePercentForKbps(
                             customPolicy.targetBitrateKbps,
                             activeDisplay?.width || 1920,
                             activeDisplay?.height || 1080,
                           )}
-                          % 码率]
+                          %]
                         </span>
                       )}
                     </span>
@@ -1795,7 +2428,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <span style={{ color: 'var(--md-text-2)' }}>音频质量</span>
+                  <span style={{ color: 'var(--md-text-2)' }}>{t.menuAudioQuality}</span>
                   <button
                     type="button"
                     onClick={() => setShowAudioDropdown((v) => !v)}
@@ -1814,7 +2447,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       flexShrink: 0,
                     }}
                   >
-                    <span>{AUDIO_TIERS.find((x) => x.key === audioTier)?.label || audioTier}</span>
+                    <span>{audioTiers.find((x) => x.key === audioTier)?.label || audioTier}</span>
                     <ChevronDown size={13} />
                   </button>
                 </div>
@@ -1832,7 +2465,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       boxSizing: 'border-box',
                     }}
                   >
-                    {AUDIO_TIERS.map((tier) => {
+                    {audioTiers.map((tier) => {
                       const active = tier.key === audioTier;
                       return (
                         <button
@@ -1874,7 +2507,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 )}
                 {audioQualityStatus && (
                   <div style={{ fontSize: 11, color: 'var(--md-text-2)', lineHeight: 1.35 }}>
-                    {formatAudioStatusLine(audioQualityStatus)}
+                    {formatAudioStatusLine(audioQualityStatus, t)}
                   </div>
                 )}
               </div>
@@ -1901,7 +2534,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 type="button"
                 className={`gem-chip ${showRemoteCursor ? 'is-active' : ''}`}
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                title="显示远程光标（开启后被控端动态光标优先，避免双光标）"
+                title={t.remoteCursorTitle}
                 onClick={() => {
                   const next = !showRemoteCursor;
                   setShowRemoteCursor(next);
@@ -1909,7 +2542,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 }}
               >
                 <MousePointer2 size={12} />
-                <span>远程光标</span>
+                <span>{t.remoteCursor}</span>
               </button>
               {!isPcSessionBar && (
                 <>
@@ -1928,7 +2561,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     }}
                   >
                     <Crosshair size={12} />
-                    <span>相对鼠标</span>
+                    <span>{t.relativeMouse}</span>
                   </button>
                   <button
                     type="button"
@@ -1946,7 +2579,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     }}
                   >
                     <Ban size={12} />
-                    <span>{blockInput ? '解除阻止输入' : '阻止输入'}</span>
+                    <span>{blockInput ? t.unblockInput : t.blockInput}</span>
                   </button>
                   <button
                     type="button"
@@ -1968,7 +2601,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     onClick={() => setShowHud((v) => !v)}
                   >
                     <Activity size={12} />
-                    <span>质量监测</span>
+                    <span>{t.qualityMonitorHud}</span>
                   </button>
                   <button
                     type="button"
@@ -1985,7 +2618,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     }}
                   >
                     {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-                    <span>{muted ? '已静音' : '静音'}</span>
+                    <span>{muted ? t.mutedLabel : t.muteAudio}</span>
                   </button>
                 </>
               )}
@@ -1996,7 +2629,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 onClick={() => sessionRef.current?.requestRefresh()}
               >
                 <RefreshCw size={12} />
-                <span>刷新画面</span>
+                <span>{t.refreshVideo}</span>
               </button>
               {!isPcSessionBar && (
                 <>
@@ -2010,7 +2643,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     }}
                   >
                     <FolderOpen size={12} />
-                    <span>文件传输</span>
+                    <span>{t.pinFileTransfer}</span>
                   </button>
                   {peerSupportsTerminal && (
                     <button
@@ -2024,7 +2657,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       }}
                     >
                       <TerminalSquare size={12} />
-                      <span>Web 终端</span>
+                      <span>{t.pinTerminal}</span>
                     </button>
                   )}
                   {!isTouchDevice && (
@@ -2045,7 +2678,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                       >
                         <Hand size={12} />
                         <span>
-                          {touchMode === 'native' ? '原生触控' : touchMode === 'direct' ? '直触' : '触控板'}
+                          {touchMode === 'native' ? t.touchNative : touchMode === 'direct' ? t.touchDirect : t.touchTrackpad}
                         </span>
                       </button>
                       <button
@@ -2058,7 +2691,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         }}
                       >
                         <Keyboard size={12} />
-                        <span>软键盘</span>
+                        <span>{t.softKeyboard}</span>
                       </button>
                     </>
                   )}
@@ -2070,7 +2703,9 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       )}
 
       {showHud && (
-        <aside className="remote-hud">
+        <aside
+          className={`remote-hud ${preferences.hudStyle === 'pc-passthrough' ? 'is-passthrough' : ''}`}
+        >
           <div className="hud-row">
             <span>Route</span>
             <span>{routeLabel}</span>
@@ -2319,10 +2954,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           <div className="dialog-card" style={{ maxWidth: 420 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
               <Users size={18} color="var(--md-primary)" />
-              <h2 style={{ margin: 0 }}>选择 Windows 会话</h2>
+              <h2 style={{ margin: 0 }}>{t.winSessionTitle}</h2>
             </div>
             <p className="dialog-sub">
-              检测到被控端存在多个活动 Windows 会话，请选择要连接的桌面会话：
+              {t.winSessionDesc}
             </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
               {windowsSessions.sessions.map((s) => {
@@ -2350,7 +2985,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--md-text-3)' }}>
                       {isCur && (
                         <span className="status-pill is-webrtc" style={{ height: 20, fontSize: 11 }}>
-                          当前会话
+                          {t.winSessionCurrent}
                         </span>
                       )}
                       <span>SID {s.sid}</span>
@@ -2426,7 +3061,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   width: remoteCursorShape.width,
                   height: remoteCursorShape.height,
                   pointerEvents: 'none',
-                  zIndex: 410,
+                  zIndex: 75,
                 }}
               />
             );
@@ -2443,13 +3078,14 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 border: '2px solid #fff',
                 boxShadow: '0 0 4px rgba(0,0,0,0.8)',
                 pointerEvents: 'none',
-                zIndex: 410,
+                zIndex: 75,
               }}
             />
           );
         })()}
 
       <FileTransferPanel
+        t={t}
         open={showFiles}
         target={target}
         serverConfig={serverConfig}
@@ -2461,6 +3097,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       />
 
       <FloatingTerminalManager
+        t={t}
         open={terminalOpen}
         spawnNonce={terminalSpawnNonce}
         target={target}

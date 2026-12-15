@@ -4,6 +4,10 @@ export type NavTab = 'connect' | 'online' | 'addressbook' | 'settings';
 
 export type WorkspaceLayout = 'modern' | 'classic-pc' | 'classic-pc-full';
 
+export type PcSessionMenuStyle = 'pc-list' | 'web-chips';
+
+export type HudStyle = 'glass' | 'pc-passthrough';
+
 export interface WindowsSessionItem {
   sid: number;
   name: string;

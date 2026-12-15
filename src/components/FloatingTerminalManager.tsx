@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ConnectTarget, ServerConfig } from '@/types';
+import type { I18nKey } from '@/i18n';
 import { RustDeskAuxSession } from '@/protocol/auxSession';
 
 interface TerminalSnippet {
@@ -67,6 +68,7 @@ export interface TerminalWindowState {
 }
 
 interface FloatingTerminalManagerProps {
+  t: Record<I18nKey, string>;
   open: boolean;
   spawnNonce: number;
   target: ConnectTarget;
@@ -82,6 +84,7 @@ interface FloatingTerminalManagerProps {
 const encoder = new TextEncoder();
 
 export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = ({
+  t,
   open,
   spawnNonce,
   target,
@@ -149,7 +152,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
       ...prev,
       {
         id,
-        title: `${titlePrefix ? `${titlePrefix} ` : ''}终端 #${id + 1}`,
+        title: `${titlePrefix ? `${titlePrefix} ` : ''}${t.termTitle} #${id + 1}`,
         x,
         y,
         w,
@@ -514,17 +517,17 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               <span style={{ fontSize: 12.5, fontWeight: 600 }}>{win.title}</span>
               <span style={{ fontSize: 11, color: 'var(--md-text-3)' }}>
                 {connStatus === 'connecting'
-                  ? '连接中...'
+                  ? `${t.connecting}...`
                   : connStatus === 'error'
-                    ? connError || '连接断开'
+                    ? connError || t.peerDisconnected
                     : win.status === 'opening'
-                      ? '启动 PTY...'
+                      ? t.termStartingPty
                       : win.statusDetail || `${target.alias || target.id}`}
               </span>
               <div style={{ flex: 1 }} />
               <button
                 type="button"
-                title="新建终端窗口"
+                title={t.termNewWindow}
                 onClick={(e) => {
                   e.stopPropagation();
                   spawnWindow();
@@ -535,7 +538,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               </button>
               <button
                 type="button"
-                title="本地快捷命令"
+                title={t.termSnippets}
                 onClick={(e) => {
                   e.stopPropagation();
                   setShowSnippets((v) => !v);
@@ -550,7 +553,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               </button>
               <button
                 type="button"
-                title="最小化"
+                title={t.termMinimize}
                 onClick={(e) => {
                   e.stopPropagation();
                   minimizeWindow(win.id);
@@ -561,7 +564,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               </button>
               <button
                 type="button"
-                title={isMax ? '还原' : '最大化'}
+                title={isMax ? t.termRestore : t.termMaximize}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleMaximize(win.id);
@@ -572,7 +575,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               </button>
               <button
                 type="button"
-                title={isFs ? '退出网页全屏' : '网页内全屏'}
+                title={isFs ? t.termExitInPageFs : t.termInPageFs}
                 onClick={(e) => {
                   e.stopPropagation();
                   toggleInPageFullscreen(win.id);
@@ -583,7 +586,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
               </button>
               <button
                 type="button"
-                title="关闭终端"
+                title={t.termClose}
                 onClick={(e) => {
                   e.stopPropagation();
                   closeWindow(win.id);
@@ -662,14 +665,14 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                 <div style={{ display: 'flex', gap: 6 }}>
                   <input
                     type="text"
-                    placeholder="名称"
+                    placeholder={t.termSnippetName}
                     value={newLabel}
                     onChange={(e) => setNewLabel(e.target.value)}
                     style={snippetInputStyle}
                   />
                   <input
                     type="text"
-                    placeholder="快捷命令 (存本地浏览器)"
+                    placeholder={t.termSnippetCmdPlaceholder}
                     value={newCmd}
                     onChange={(e) => setNewCmd(e.target.value)}
                     onKeyDown={(e) => {
@@ -688,7 +691,7 @@ export const FloatingTerminalManager: React.FC<FloatingTerminalManagerProps> = (
                       fontSize: 11.5,
                     }}
                   >
-                    添加
+                    {t.termAdd}
                   </button>
                 </div>
               </div>

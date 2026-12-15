@@ -65,6 +65,7 @@ export class RustDeskAuxSession {
   private relayUuid = '';
   private webrtcSessionKey = '';
   private authenticated = false;
+  private relayConnecting = false;
   private closed = false;
   private mediaRxQueue: Promise<void> = Promise.resolve();
   private pendingMessages: Record<string, any>[] = [];
@@ -94,20 +95,31 @@ export class RustDeskAuxSession {
 
     ws.onopen = () => {
       if (this.closed) return;
+      rwcLog.info(this.mode, `Aux signaling WebSocket opened: ${sigUrl}`);
       void this.sendPunchHoleRequest();
     };
     ws.onmessage = (ev) => {
-      if (this.closed) return;
-      const bytes = new Uint8Array(ev.data as ArrayBuffer);
+      if (this.closed || !(ev.data instanceof ArrayBuffer)) return;
+      const bytes = new Uint8Array(ev.data);
+      if (bytes.length === 0) {
+        try {
+          ws.send(new Uint8Array(0));
+        } catch {}
+        return;
+      }
       void this.handleSignalingMessage(bytes);
     };
     ws.onerror = () => {
-      if (!this.closed && this.activeTransport === 'none') {
+      if (!this.closed && this.activeTransport === 'none' && !this.relayConnecting) {
         this.fail('信令连接失败');
       }
     };
-    ws.onclose = () => {
-      if (!this.closed && this.activeTransport === 'none') {
+    ws.onclose = (ev) => {
+      rwcLog.info(
+        this.mode,
+        `Aux signaling WebSocket closed (code=${ev.code}, transport=${this.activeTransport}, relayConnecting=${this.relayConnecting})`,
+      );
+      if (!this.closed && this.activeTransport === 'none' && !this.relayConnecting) {
         this.fail('信令连接已断开');
       }
     };
@@ -131,10 +143,10 @@ export class RustDeskAuxSession {
             return;
           }
           const msg = encodeRendezvous({
-            webrtc_ice_candidate: {
+            ice_candidate: {
+              id: this.target.id,
               session_key: sk,
               candidate,
-              from_peer: this.target.id,
             },
           });
           this.sigWs.send(msg);
@@ -167,15 +179,17 @@ export class RustDeskAuxSession {
     const req = encodeRendezvous({
       punch_hole_request: {
         id: this.target.id,
-        nat_type: 1,
-        licence_key: this.serverConfig.key || '',
+        nat_type: 2,
+        licence_key: this.serverConfig.key || undefined,
         conn_type: this.mode === 'terminal' ? 4 : 1, // 1=FILE_TRANSFER, 4=TERMINAL
-        token: this.authToken || '',
+        token: this.authToken || undefined,
         version: '1.5.5',
-        webrtc_offer: webrtcOffer,
+        force_relay: this.target.transport === 'ws',
+        webrtc_sdp_offer: webrtcOffer || undefined,
       },
     });
     this.sigWs.send(req);
+    rwcLog.info(this.mode, `Sent aux PunchHoleRequest (peer=${this.target.id}, webrtc=${Boolean(webrtcOffer)})`);
   }
 
   private async handleSignalingMessage(bytes: Uint8Array): Promise<void> {
@@ -187,47 +201,96 @@ export class RustDeskAuxSession {
     }
     if (msg.punch_hole_response) {
       const resp = msg.punch_hole_response;
-      if (resp.failure) {
-        this.fail(`节点不可达 (failure=${resp.failure})`);
+      rwcLog.info(this.mode, 'Received aux PunchHoleResponse', {
+        failure: resp.failure,
+        other_failure: resp.other_failure || undefined,
+        relay_server: resp.relay_server || undefined,
+        hasWebRtcAnswer: Boolean(resp.webrtc_sdp_answer),
+      });
+      if (resp.other_failure) {
+        this.fail(String(resp.other_failure));
+        return;
+      }
+      if (typeof resp.failure === 'number' && resp.failure !== 0) {
+        const failureMap: Record<number, string> = {
+          2: '目标设备当前离线',
+          3: '服务器 Key 校验失败 (LICENSE_MISMATCH)',
+          4: '服务器授权超出限制',
+        };
+        this.fail(failureMap[resp.failure] || `节点不可达 (failure=${resp.failure})`);
+        return;
+      }
+      if (
+        resp.failure === 0 &&
+        !resp.relay_server &&
+        !resp.webrtc_sdp_answer &&
+        !resp.socket_addr?.length
+      ) {
+        this.fail('目标设备 ID 不存在');
         return;
       }
       if (resp.relay_server) {
         this.relayHost = String(resp.relay_server);
-        this.requestWssRelay(this.relayHost);
+      }
+      if (resp.webrtc_sdp_answer && this.webrtc && this.target.transport !== 'ws') {
+        try {
+          const ok = await this.webrtc.applyAnswerEndpoint(String(resp.webrtc_sdp_answer));
+          if (ok) {
+            if (this.target.transport === 'auto') {
+              this.scheduleWssFallback();
+            }
+            return;
+          }
+        } catch {
+          // fall through to WSS relay
+        }
+      }
+      const fallbackRelay = this.relayHost || this.serverConfig.relayServer || this.serverConfig.idServer;
+      if (fallbackRelay) {
+        this.relayHost = fallbackRelay;
+        this.requestWssRelay(fallbackRelay);
+      } else {
+        this.fail('未获取到可用的中继服务器地址');
       }
       return;
     }
     if (msg.relay_response) {
       const rr = msg.relay_response;
+      rwcLog.info(this.mode, 'Received aux RelayResponse', {
+        refuse_reason: rr.refuse_reason || undefined,
+        relay_server: rr.relay_server || undefined,
+        hasUuid: Boolean(rr.uuid),
+        hasWebRtcAnswer: Boolean(rr.webrtc_sdp_answer),
+      });
       if (rr.refuse_reason) {
         this.fail(`被控端拒绝: ${rr.refuse_reason}`);
         return;
       }
-      const relayServer = String(rr.relay_server || this.serverConfig.relayServer || this.serverConfig.idServer);
+      const relayServer = String(rr.relay_server || this.relayHost || this.serverConfig.relayServer || this.serverConfig.idServer);
       const uuid = String(rr.uuid || '');
       if (relayServer) this.relayHost = relayServer;
       if (uuid) this.relayUuid = uuid;
 
-      const answer = String(rr.webrtc_answer || '');
-      if (answer && this.webrtc && this.activeTransport === 'none') {
+      const answer = String(rr.webrtc_sdp_answer || '');
+      if (answer && this.webrtc && this.activeTransport === 'none' && this.target.transport !== 'ws') {
         if (!this.webrtcSessionKey) this.webrtcSessionKey = uuid;
         try {
           const ok = await this.webrtc.applyAnswerEndpoint(answer);
           if (ok) {
             this.scheduleWssFallback();
-          } else {
-            this.triggerWssRelayFallback();
+            return;
           }
         } catch {
-          this.triggerWssRelayFallback();
+          // fall through to WSS relay
         }
-      } else if (this.relayHost && this.relayUuid && this.activeTransport === 'none') {
+      }
+      if (this.relayHost && this.relayUuid && this.activeTransport === 'none' && !this.relayConnecting) {
         this.connectWssRelay(this.relayHost, this.relayUuid);
       }
       return;
     }
-    if (msg.webrtc_ice_candidate && this.webrtc) {
-      const cand = String(msg.webrtc_ice_candidate.candidate || '');
+    if (msg.ice_candidate && this.webrtc) {
+      const cand = String(msg.ice_candidate.candidate || '');
       if (cand) await this.webrtc.addRemoteIceCandidate(cand);
     }
   }
@@ -276,7 +339,9 @@ export class RustDeskAuxSession {
 
   private connectWssRelay(relayServer: string, uuid: string): void {
     if (this.closed || this.relayWs) return;
+    this.relayConnecting = true;
     const wsUrl = buildWsUrl(relayServer, 'relay', this.serverConfig);
+    rwcLog.info(this.mode, `Connecting aux WSS relay: ${wsUrl}`);
     const ws = new WebSocket(wsUrl);
     ws.binaryType = 'arraybuffer';
     this.relayWs = ws;
@@ -302,10 +367,14 @@ export class RustDeskAuxSession {
       this.enqueueMediaBytes(new Uint8Array(ev.data as ArrayBuffer));
     };
     ws.onerror = () => {
-      if (!this.closed && this.activeTransport === 'ws') this.fail('中继通道错误');
+      if (!this.closed && (this.activeTransport === 'ws' || this.relayConnecting)) {
+        this.fail('中继通道错误');
+      }
     };
     ws.onclose = () => {
-      if (!this.closed && this.activeTransport === 'ws') this.close('连接已断开');
+      if (!this.closed && (this.activeTransport === 'ws' || this.relayConnecting)) {
+        this.close('连接已断开');
+      }
     };
   }
 

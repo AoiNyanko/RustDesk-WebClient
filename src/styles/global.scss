@@ -81,19 +81,27 @@ a {
     width: var(--md-rail-collapsed);
     padding: 12px 6px;
 
+    .rail-top {
+      justify-content: center;
+      padding: 0 0 12px;
+      gap: 0;
+    }
+
     .rail-label,
     .rail-brand-text,
     .rail-section-label,
+    .rail-badge,
     .rail-footer-meta {
-      opacity: 0;
-      width: 0;
-      overflow: hidden;
-      pointer-events: none;
+      display: none;
     }
 
     .rail-nav-item {
       justify-content: center;
       padding: 0;
+      gap: 0;
+      width: 40px;
+      height: 40px;
+      margin: 0 auto;
     }
   }
 }

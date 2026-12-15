@@ -1,4 +1,4 @@
-import type { QualitySelection, WorkspaceLayout } from '@/types';
+import type { HudStyle, PcSessionMenuStyle, QualitySelection, WorkspaceLayout } from '@/types';
 
 export type TouchInputMode = 'direct' | 'native' | 'trackpad';
 
@@ -49,6 +49,8 @@ export interface WebClientPreferences {
   /** 0 = hidden, 5..18 = cap quick-connect recent pills count on Connect page (default 5). Does not hide history cards below. */
   recentHistoryLimit: number;
   workspaceLayout: WorkspaceLayout;
+  pcSessionMenuStyle: PcSessionMenuStyle;
+  hudStyle: HudStyle;
 }
 
 const PREFS_KEY = 'rwc_preferences_v1';
@@ -82,6 +84,8 @@ const DEFAULT_PREFS: WebClientPreferences = {
   toolbarPins: { ...DEFAULT_TOOLBAR_PINS },
   recentHistoryLimit: 5,
   workspaceLayout: 'modern',
+  pcSessionMenuStyle: 'pc-list',
+  hudStyle: 'glass',
 };
 
 export function loadPreferences(): WebClientPreferences {
@@ -159,6 +163,10 @@ export function loadPreferences(): WebClientPreferences {
         parsed.workspaceLayout === 'classic-pc' || parsed.workspaceLayout === 'classic-pc-full'
           ? parsed.workspaceLayout
           : DEFAULT_PREFS.workspaceLayout,
+      pcSessionMenuStyle:
+        parsed.pcSessionMenuStyle === 'web-chips' ? 'web-chips' : DEFAULT_PREFS.pcSessionMenuStyle,
+      hudStyle:
+        parsed.hudStyle === 'pc-passthrough' ? 'pc-passthrough' : DEFAULT_PREFS.hudStyle,
     };
   } catch {
     return {

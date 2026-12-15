@@ -475,7 +475,6 @@ export const App: React.FC = () => {
         </div>
 
         <nav className="rail-nav">
-          <div className="rail-section-label">{t.navWorkspace}</div>
           {navItems.map((item) => (
             <button
               key={item.id}
@@ -671,6 +670,7 @@ export const App: React.FC = () => {
 
       {standaloneFile && (
         <FileTransferPanel
+          t={t}
           open={true}
           target={standaloneFile.target}
           serverConfig={serverConfig}
@@ -683,6 +683,7 @@ export const App: React.FC = () => {
 
       {standaloneTerm && (
         <FloatingTerminalManager
+          t={t}
           open={true}
           spawnNonce={standaloneTerm.spawnNonce}
           target={standaloneTerm.target}
@@ -724,13 +725,13 @@ export const App: React.FC = () => {
           >
             <h2>
               {auxAuthPrompt.mode === 'file'
-                ? '连接文件传输'
+                ? t.auxConnectFileTitle
                 : auxAuthPrompt.mode === 'terminal-admin'
-                  ? '打开管理员终端 (Admin)'
-                  : '打开 Web 终端'}
+                  ? t.auxOpenAdminTerminalTitle
+                  : t.auxOpenTerminalTitle}
             </h2>
             <p className="dialog-sub">
-              目标节点：{auxAuthPrompt.entry.alias || auxAuthPrompt.entry.hostname || auxAuthPrompt.entry.id} ({auxAuthPrompt.entry.id})
+              {t.auxTargetPeer}: {auxAuthPrompt.entry.alias || auxAuthPrompt.entry.hostname || auxAuthPrompt.entry.id} ({auxAuthPrompt.entry.id})
             </p>
             <div className="field-group">
               <label>{t.devicePassword}</label>
@@ -740,14 +741,14 @@ export const App: React.FC = () => {
                 onChange={(e) =>
                   setAuxAuthPrompt((p) => (p ? { ...p, devicePassword: e.target.value } : p))
                 }
-                placeholder="输入设备访问密码（已保存可留空或直接确认）"
+                placeholder={t.auxPasswordOptionalHint}
                 autoFocus={auxAuthPrompt.mode !== 'terminal-admin' || !auxAuthPrompt.devicePassword}
               />
             </div>
             {auxAuthPrompt.mode === 'terminal-admin' && (
               <>
                 <div className="field-group">
-                  <label>系统管理员用户名（Windows 本地/域管理员）</label>
+                  <label>{t.auxAdminUserLabel}</label>
                   <input
                     type="text"
                     value={auxAuthPrompt.osUsername}
@@ -759,14 +760,14 @@ export const App: React.FC = () => {
                   />
                 </div>
                 <div className="field-group">
-                  <label>系统管理员密码</label>
+                  <label>{t.auxAdminPassLabel}</label>
                   <input
                     type="password"
                     value={auxAuthPrompt.osPassword}
                     onChange={(e) =>
                       setAuxAuthPrompt((p) => (p ? { ...p, osPassword: e.target.value } : p))
                     }
-                    placeholder="输入该管理员账户系统密码"
+                    placeholder={t.auxAdminPassPlaceholder}
                   />
                 </div>
               </>

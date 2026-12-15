@@ -83,7 +83,7 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
       <section className="pc-workspace">
         <div className="pc-connect-banner">
           <div className="pc-connect-head">
-            <span className="pc-connect-title">控制远程桌面</span>
+            <span className="pc-connect-title">{t.controlRemoteDesktop}</span>
             <div className="pc-connect-meta">
               <button
                 type="button"
@@ -146,7 +146,7 @@ export const ConnectHero: React.FC<ConnectHeroProps> = ({
               className={`pc-subtab ${pcSubTab === 'recent' ? 'is-active' : ''}`}
               onClick={() => setPcSubTab('recent')}
             >
-              最近会话 ({recentHistory.length})
+              {`${t.recentSessions} (${recentHistory.length})`}
             </button>
             <button
               type="button"

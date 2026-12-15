@@ -15,9 +15,11 @@ import {
   X,
 } from 'lucide-react';
 import type { ConnectTarget, ServerConfig, WindowsSessionsInfo } from '@/types';
+import type { I18nKey } from '@/i18n';
 import { type RemoteFileEntry, RustDeskAuxSession } from '@/protocol/auxSession';
 
 interface FileTransferPanelProps {
+  t: Record<I18nKey, string>;
   open: boolean;
   target: ConnectTarget;
   serverConfig: ServerConfig;
@@ -66,14 +68,18 @@ function parentRemotePath(cur: string): string {
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 }
 
-function buildBreadcrumbs(cur: string): Array<{ label: string; path: string }> {
+function buildBreadcrumbs(
+  cur: string,
+  thisPcLabel: string,
+  rootTitle: string,
+): Array<{ label: string; path: string }> {
   if (!cur || cur === '/') {
-    return [{ label: '此电脑 / 根目录', path: '/' }];
+    return [{ label: rootTitle, path: '/' }];
   }
   const isWin = cur.includes('\\') || /^[A-Za-z]:/.test(cur);
   if (isWin) {
     const parts = cur.split('\\').filter(Boolean);
-    const crumbs: Array<{ label: string; path: string }> = [{ label: '此电脑', path: '/' }];
+    const crumbs: Array<{ label: string; path: string }> = [{ label: thisPcLabel, path: '/' }];
     let acc = '';
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
@@ -97,6 +103,7 @@ function buildBreadcrumbs(cur: string): Array<{ label: string; path: string }> {
 }
 
 export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
+  t,
   open,
   target,
   serverConfig,
@@ -354,9 +361,9 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
         }}
       >
         <HardDrive size={15} color="var(--md-primary)" />
-        <span style={{ fontWeight: 600, fontSize: 13.5 }}>远端文件传输</span>
+        <span style={{ fontWeight: 600, fontSize: 13.5 }}>{t.auxFileTitle}</span>
         <span style={{ fontSize: 11.5, color: 'var(--md-text-3)' }}>
-          {status === 'connecting' ? '连接中...' : status === 'ready' ? '已就绪' : '异常'}
+          {status === 'connecting' ? `${t.connecting}...` : status === 'ready' ? t.fileReady : t.fileError}
         </span>
         <div style={{ flex: 1 }} />
         <input
@@ -377,7 +384,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           onClick={() => fileInputRef.current?.click()}
         >
           <Upload size={12} />
-          <span>上传</span>
+          <span>{t.fileUpload}</span>
         </button>
         <button
           type="button"
@@ -387,7 +394,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           onClick={() => setCreatingDir((v) => !v)}
         >
           <FolderPlus size={12} />
-          <span>新建目录</span>
+          <span>{t.fileNewDir}</span>
         </button>
         <button
           type="button"
@@ -420,7 +427,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           style={{ height: 28, padding: '0 8px' }}
           disabled={status !== 'ready' || currentPath === '/'}
           onClick={() => loadDir(parentRemotePath(currentPath))}
-          title="上一级目录（可到盘符列表）"
+          title={t.fileParentDir}
         >
           <ArrowUp size={13} />
         </button>
@@ -430,7 +437,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           style={{ height: 28, padding: '0 8px' }}
           disabled={status !== 'ready'}
           onClick={() => loadDir('')}
-          title="用户主目录"
+          title={t.fileHomeDir}
         >
           <Home size={13} />
         </button>
@@ -451,7 +458,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                 setEditingPath(false);
               }
             }}
-            placeholder="输入路径后回车（/ 查看盘符）"
+            placeholder={t.filePathPlaceholder}
             style={{
               flex: 1,
               height: 28,
@@ -472,7 +479,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                 setEditingPath(true);
               }
             }}
-            title="点击空白处手动输入路径"
+            title={t.fileEditPath}
             style={{
               flex: 1,
               minWidth: 0,
@@ -489,7 +496,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               whiteSpace: 'nowrap',
             }}
           >
-            {buildBreadcrumbs(currentPath).map((crumb, idx, arr) => (
+            {buildBreadcrumbs(currentPath, t.fileThisPc, t.fileRootTitle).map((crumb, idx, arr) => (
               <React.Fragment key={`${crumb.path}-${idx}`}>
                 <button
                   type="button"
@@ -531,7 +538,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                 setPathInput(currentPath);
                 setEditingPath(true);
               }}
-              title="编辑路径"
+              title={t.fileEditPath}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -552,7 +559,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           style={{ height: 28, padding: '0 8px' }}
           disabled={status !== 'ready'}
           onClick={() => loadDir(currentPath)}
-          title="刷新"
+          title={t.refresh}
         >
           <RefreshCw size={13} />
         </button>
@@ -570,7 +577,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
         >
           <input
             type="text"
-            placeholder="新文件夹名称"
+            placeholder={t.fileNewDirPlaceholder}
             value={newDirName}
             onChange={(e) => setNewDirName(e.target.value)}
             onKeyDown={(e) => {
@@ -593,7 +600,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
             style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
             onClick={handleCreateDir}
           >
-            创建
+            {t.fileCreate}
           </button>
         </div>
       )}
@@ -624,7 +631,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
           }}
         >
           <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-            检测到多个 Windows 会话，请选择目标会话：
+            {t.winSessionDesc}
           </div>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
             {windowsSessions.sessions.map((s) => (
@@ -641,7 +648,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
               >
                 <span>{s.name || `Session ${s.sid}`}</span>
                 <span style={{ opacity: 0.65 }}>
-                  (SID {s.sid}{s.sid === windowsSessions.currentSid ? ' · 当前' : ''})
+                  (SID {s.sid}{s.sid === windowsSessions.currentSid ? ` · ${t.winSessionCurrent}` : ''})
                 </span>
               </button>
             ))}
@@ -653,11 +660,11 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
       <div style={{ flex: 1, overflowY: 'auto', padding: '4px 6px' }}>
         {loading ? (
           <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--md-text-3)' }}>
-            正在读取目录...
+            {t.fileReading}
           </div>
         ) : entries.length === 0 ? (
           <div style={{ padding: 20, textAlign: 'center', fontSize: 12.5, color: 'var(--md-text-3)' }}>
-            空目录
+            {t.fileEmpty}
           </div>
         ) : (
           entries.map((entry) => {
@@ -706,7 +713,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                 {!isDir && (
                   <button
                     type="button"
-                    title="下载"
+                    title={t.fileDownload}
                     onClick={() => handleDownload(entry)}
                     style={{
                       border: 'none',
@@ -723,7 +730,7 @@ export const FileTransferPanel: React.FC<FileTransferPanelProps> = ({
                 {entry.entryType !== 3 && (
                   <button
                     type="button"
-                    title="删除"
+                    title={t.fileDelete}
                     onClick={() => handleDelete(entry)}
                     style={{
                       border: 'none',

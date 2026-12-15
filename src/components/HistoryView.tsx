@@ -63,9 +63,13 @@ function formatPrimaryTitle(item: HistoryEntry): string {
 export function OsPlatformBadge({
   platform,
   online,
+  onlineText = 'Online',
+  offlineText = 'Offline',
 }: {
   platform?: string;
   online?: boolean;
+  onlineText?: string;
+  offlineText?: string;
 }) {
   const p = (platform || '').toLowerCase();
   let bg = 'rgba(148, 163, 184, 0.16)';
@@ -120,9 +124,9 @@ export function OsPlatformBadge({
     <div
       title={
         online === true
-          ? `${title} · 在线`
+          ? `${title} · ${onlineText}`
           : online === false
-            ? `${title} · 离线（仍可尝试连接）`
+            ? `${title} · ${offlineText}`
             : title
       }
       style={{
@@ -249,7 +253,12 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
                 onDoubleClick={() => onConnect(item.id, comment || item.hostname)}
               >
                 <div className="peer-card-top" style={{ alignItems: 'center', gap: 10 }}>
-                  <OsPlatformBadge platform={item.platform} online={online} />
+                  <OsPlatformBadge
+                    platform={item.platform}
+                    online={online}
+                    onlineText={t.online}
+                    offlineText={t.offlineStillConnectable}
+                  />
                   <div className="peer-card-title" style={{ minWidth: 0, flex: 1 }}>
                     <div
                       className="peer-name"
@@ -293,7 +302,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
                   <button
                     type="button"
                     className="icon-btn"
-                    title="更多操作"
+                    title={t.moreActions}
                     style={{ flexShrink: 0 }}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -379,7 +388,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               style={menuItemStyle}
             >
               <Monitor size={14} />
-              <span>连接</span>
+              <span>{t.actionConnect}</span>
             </button>
             <button
               type="button"
@@ -391,7 +400,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               style={menuItemStyle}
             >
               <FolderOpen size={14} />
-              <span>传输文件</span>
+              <span>{t.actionFileTransfer}</span>
             </button>
             <button
               type="button"
@@ -403,7 +412,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               style={menuItemStyle}
             >
               <TerminalSquare size={14} />
-              <span>终端</span>
+              <span>{t.actionTerminal}</span>
             </button>
             <button
               type="button"
@@ -415,7 +424,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               style={menuItemStyle}
             >
               <Shield size={14} />
-              <span>终端 (Admin)</span>
+              <span>{t.actionTerminalAdmin}</span>
             </button>
             <button
               type="button"
@@ -428,7 +437,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               style={menuItemStyle}
             >
               <Pencil size={14} />
-              <span>编辑备注</span>
+              <span>{t.actionEditRemark}</span>
             </button>
             <div
               style={{
@@ -447,7 +456,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               style={{ ...menuItemStyle, color: 'var(--md-red)' }}
             >
               <Trash2 size={14} />
-              <span>移除记录</span>
+              <span>{t.actionRemoveRecord}</span>
             </button>
           </div>,
           document.body,
@@ -464,17 +473,17 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
               setEditingEntry(null);
             }}
           >
-            <h2>编辑设备备注</h2>
+            <h2>{t.editRemarkTitle}</h2>
             <p className="dialog-sub">
               {formatPrimaryTitle(editingEntry)} ({editingEntry.id})
             </p>
             <div className="field-group">
-              <label>备注名称（留空则清除备注）</label>
+              <label>{t.remarkInputLabel}</label>
               <input
                 type="text"
                 value={commentDraft}
                 onChange={(e) => setCommentDraft(e.target.value)}
-                placeholder="例如：家里台式机 / 客厅媒体机"
+                placeholder={t.remarkInputPlaceholder}
                 autoFocus
               />
             </div>
@@ -487,7 +496,7 @@ export const HistoryView: React.FC<HistoryCardsProps> = ({
                 {t.cancel}
               </button>
               <button type="submit" className="btn-primary">
-                保存备注
+                {t.saveRemark}
               </button>
             </div>
           </form>
