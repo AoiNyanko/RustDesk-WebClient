@@ -1,8 +1,13 @@
 import { decompress as zstdDecompress } from 'fzstd';
 import type {
   ActiveRouteKind,
+  AudioQualityPref,
   CodecPreference,
   ConnectTarget,
+  GameKeyboardBackendPref,
+  GameMouseBackendPref,
+  HostInputBackends,
+  HostVirtualDisplayInfo,
   QualityPreset,
   QualitySelection,
   RemoteClipboardPayload,
@@ -17,6 +22,7 @@ import {
   MAX_CUSTOM_BITRATE_KBPS,
   MIN_CUSTOM_BITRATE_KBPS,
   computeDefaultReferenceBitrate,
+  loadBrowserIdentity,
 } from '@/services/preferences';
 import {
   decodeIdPk,
@@ -122,6 +128,8 @@ export interface SessionCallbacks {
     supportsTerminal: boolean;
     supportsI444: boolean;
     audioQualityStatus?: AudioQualityStatus;
+    inputBackends?: HostInputBackends;
+    virtualDisplays?: HostVirtualDisplayInfo;
   }) => void;
   onAuthState: (state: AuthPromptState | null) => void;
   onFrameSize: (width: number, height: number) => void;
@@ -139,12 +147,80 @@ export interface SessionCallbacks {
   onBlockInputChanged?: (blocked: boolean) => void;
   onWindowsSessions?: (info: WindowsSessionsInfo) => void;
   onSessionSwitchReconnect?: (sid: number) => void;
+  onChatMessage?: (text: string) => void;
+  onVirtualDisplayInfo?: (info: HostVirtualDisplayInfo) => void;
+  onHostMessageBox?: (title: string, text: string) => void;
 }
 
 export interface InitialVideoOptions {
   quality: QualitySelection;
   customPolicy: CustomVideoPolicyPrefs;
   selectedWindowsSid?: number;
+  preferI444?: boolean;
+  showRemoteCursor?: boolean;
+  showMyCursor?: boolean;
+  audioQuality?: AudioQualityPref;
+  codecPreference?: CodecPreference;
+}
+
+const MOUSE_BACKEND_WIRE_CODE: Record<GameMouseBackendPref, number> = {
+  auto: 0,
+  zako: 1,
+  gvinput: 2,
+  uuycinput: 3,
+  sendinput: 4,
+};
+
+const KEYBOARD_BACKEND_WIRE_CODE: Record<GameKeyboardBackendPref, number> = {
+  auto: 0,
+  gvinput: 2,
+  uuycinput: 3,
+  sendinput: 4,
+};
+
+function parsePlatformAdditions(raw: unknown): {
+  audioQualityStatus?: AudioQualityStatus;
+  inputBackends?: HostInputBackends;
+  virtualDisplays?: HostVirtualDisplayInfo;
+} {
+  if (typeof raw !== 'string' || !raw.trim().startsWith('{')) {
+    return {};
+  }
+  try {
+    const additions = JSON.parse(raw);
+    if (!additions || typeof additions !== 'object') return {};
+    const audioQualityStatus =
+      additions.audio_quality_status && typeof additions.audio_quality_status === 'object'
+        ? (additions.audio_quality_status as AudioQualityStatus)
+        : undefined;
+    const inputBackends =
+      additions.input_backends && typeof additions.input_backends === 'object'
+        ? (additions.input_backends as HostInputBackends)
+        : undefined;
+    const rawImpl = typeof additions.idd_impl === 'string' ? additions.idd_impl : '';
+    const iddImpl: HostVirtualDisplayInfo['iddImpl'] =
+      rawImpl === 'amyuni_idd' || rawImpl === 'rustdesk_idd' ? rawImpl : '';
+    const amyuniCount =
+      typeof additions.amyuni_virtual_displays === 'number'
+        ? Math.max(0, Math.round(additions.amyuni_virtual_displays))
+        : 0;
+    const rustdeskIndices = Array.isArray(additions.rustdesk_virtual_displays)
+      ? additions.rustdesk_virtual_displays
+          .map((v: any) => Number(v))
+          .filter((v: number) => Number.isFinite(v) && v >= 0)
+      : [];
+    const virtualDisplays: HostVirtualDisplayInfo | undefined = iddImpl
+      ? {
+          iddImpl,
+          amyuniCount,
+          rustdeskIndices,
+          supported: true,
+        }
+      : undefined;
+    return { audioQualityStatus, inputBackends, virtualDisplays };
+  } catch {
+    return {};
+  }
 }
 
 const WEBRTC_RACE_TIMEOUT_MS = 4500;
@@ -972,17 +1048,9 @@ export class RustDeskWebSession {
         const supportsTerminal = Boolean(pi.features?.terminal);
         const i444Probe = this.supportedCodecs.i444;
         const supportsI444 = Boolean(i444Probe && (i444Probe.av1 || i444Probe.h264 || i444Probe.vp9));
-        let audioQualityStatus: AudioQualityStatus | undefined;
-        if (typeof pi.platform_additions === 'string' && pi.platform_additions.trim().startsWith('{')) {
-          try {
-            const additions = JSON.parse(pi.platform_additions);
-            if (additions?.audio_quality_status && typeof additions.audio_quality_status === 'object') {
-              audioQualityStatus = additions.audio_quality_status as AudioQualityStatus;
-            }
-          } catch {
-            // ignore
-          }
-        }
+        const { audioQualityStatus, inputBackends, virtualDisplays } = parsePlatformAdditions(
+          pi.platform_additions,
+        );
 
         rwcLog.info('session', `Authenticated with ${this.peerHostname} (${pi.platform || 'unknown'} v${pi.version || '?'})`, {
           route: this.routeKind,
@@ -994,6 +1062,8 @@ export class RustDeskWebSession {
           supportsCustomVideoPolicy,
           supportsTerminal,
           supportsI444,
+          virtualDisplays,
+          inputBackends: inputBackends?.active_mouse_backend,
         });
 
         this.callbacks.onAuthState(null);
@@ -1011,9 +1081,14 @@ export class RustDeskWebSession {
           supportsTerminal,
           supportsI444,
           audioQualityStatus,
+          inputBackends,
+          virtualDisplays,
         });
         if (audioQualityStatus) {
           this.callbacks.onAudioQualityStatus?.(audioQualityStatus);
+        }
+        if (virtualDisplays) {
+          this.callbacks.onVirtualDisplayInfo?.(virtualDisplays);
         }
 
         const rawWinSessions = Array.isArray(pi.windows_sessions?.sessions)
@@ -1073,6 +1148,20 @@ export class RustDeskWebSession {
           displays: displays.map((d) => `${d.width}x${d.height}`),
         });
         this.callbacks.onDisplaysChanged?.(displays, nextIdx);
+      }
+      const { virtualDisplays } = parsePlatformAdditions(pi.platform_additions);
+      if (virtualDisplays) {
+        this.callbacks.onVirtualDisplayInfo?.(virtualDisplays);
+      }
+      return;
+    }
+
+    if (msg.message_box) {
+      const title = String(msg.message_box.title || '');
+      const text = String(msg.message_box.text || '');
+      if (title || text) {
+        rwcLog.info('session', `Host MessageBox: [${title}] ${text}`);
+        this.callbacks.onHostMessageBox?.(title, text);
       }
       return;
     }
@@ -1206,6 +1295,11 @@ export class RustDeskWebSession {
         }
         return;
       }
+      if (misc.chat_message && typeof misc.chat_message.text === 'string') {
+        rwcLog.info('session', 'Received chat message from peer');
+        this.callbacks.onChatMessage?.(misc.chat_message.text);
+        return;
+      }
       if (misc.audio_format) {
         const af = misc.audio_format;
         this.audioPlayer.configure(Number(af.sample_rate || 48000), Number(af.channels || 2));
@@ -1314,16 +1408,22 @@ export class RustDeskWebSession {
   }
 
   private sendLoginRequest(passwordBytes: Uint8Array): void {
+    const initOpts = this.initialVideoOptions;
     const savedAudioTier =
+      initOpts?.audioQuality ||
       (typeof window !== 'undefined' &&
         window.localStorage.getItem(`rwc_audio_tier_${this.target.id}`)) ||
       'follow';
+    const initialCodec = initOpts?.codecPreference || 'auto';
+    const initialI444 = Boolean(initOpts?.preferI444);
+    this.currentCodecPref = initialCodec;
+    this.preferChroma444 = initialI444;
     const option: Record<string, any> = {
-      supported_decoding: this.buildSupportedDecoding('auto'),
-      show_remote_cursor: 2, // BoolOption.Yes so cursor shape & position stream for relative mouse mode
+      supported_decoding: this.buildSupportedDecoding(initialCodec, initialI444),
+      show_remote_cursor: initOpts?.showRemoteCursor === false ? 1 : 2,
+      ...(initOpts?.showMyCursor ? { show_my_cursor: 2 } : {}),
       audio_quality_request: savedAudioTier,
     };
-    const initOpts = this.initialVideoOptions;
     if (initOpts?.quality === 'custom') {
       const cp = initOpts.customPolicy;
       const refKbps = cp.followTargetBitrate
@@ -1349,7 +1449,7 @@ export class RustDeskWebSession {
       login_request: {
         username: this.target.id,
         password: passwordBytes,
-        my_id: 'webclient2',
+        my_id: loadBrowserIdentity().id,
         my_name: this.clientDisplayName,
         my_platform: 'Web',
         option,
@@ -1537,6 +1637,71 @@ export class RustDeskWebSession {
         option: {
           show_remote_cursor: show ? 2 : 1, // BoolOption.Yes = 2, No = 1
         },
+      },
+    });
+  }
+
+  setShowMyCursor(show: boolean): void {
+    if (!this.authenticated) return;
+    rwcLog.info('cursor', `Setting show_my_cursor -> ${show}`);
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          show_my_cursor: show ? 2 : 1, // BoolOption.Yes = 2, No = 1
+        },
+      },
+    });
+  }
+
+  sendChatMessage(text: string): void {
+    if (!this.authenticated) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    this.sendSessionMessage({
+      misc: {
+        chat_message: { text: trimmed },
+      },
+    });
+  }
+
+  toggleVirtualDisplay(display: number, on: boolean): void {
+    if (!this.authenticated) return;
+    rwcLog.info('display', `ToggleVirtualDisplay display=${display} on=${on}`);
+    this.sendSessionMessage({
+      misc: {
+        toggle_virtual_display: {
+          display,
+          on,
+        },
+      },
+    });
+  }
+
+  startGameInputMode(
+    mousePref: GameMouseBackendPref,
+    kbPref: GameKeyboardBackendPref,
+  ): void {
+    if (!this.authenticated) return;
+    const x = MOUSE_BACKEND_WIRE_CODE[mousePref] ?? 0;
+    const y = KEYBOARD_BACKEND_WIRE_CODE[kbPref] ?? 0;
+    rwcLog.info('input', `Starting game input mode (mouse=${mousePref}[${x}], kb=${kbPref}[${y}])`);
+    this.sendSessionMessage({
+      mouse_event: {
+        mask: 7, // MOUSE_TYPE_GAME_MODE_START
+        x,
+        y,
+      },
+    });
+  }
+
+  stopRelativeMouseMode(): void {
+    if (!this.authenticated) return;
+    rwcLog.info('input', 'Stopping relative/game mouse mode');
+    this.sendSessionMessage({
+      mouse_event: {
+        mask: 6, // MOUSE_TYPE_RELATIVE_END
+        x: 0,
+        y: 0,
       },
     });
   }
@@ -1766,13 +1931,39 @@ export class RustDeskWebSession {
     });
   }
 
-  sendMouseWheel(deltaX: number, deltaY: number, modifiers?: number[]): void {
+  sendMouseButtonRelative(button: number, down: boolean, modifiers?: number[]): void {
     if (!this.authenticated) return;
+    const btnFlag =
+      button === 0 ? 1 : button === 2 ? 2 : button === 1 ? 4 : button === 3 ? 8 : button === 4 ? 16 : 1;
+    if (down) {
+      this.heldMouseButtons.add(button);
+    } else {
+      this.heldMouseButtons.delete(button);
+    }
+    const mask = (btnFlag << 3) | (down ? 1 : 2);
+    this.sendSessionMessage({
+      mouse_event: {
+        mask,
+        x: 0,
+        y: 0,
+        ...(modifiers && modifiers.length > 0 ? { modifiers } : {}),
+      },
+    });
+  }
+
+  sendMouseWheel(
+    deltaX: number,
+    deltaY: number,
+    modifiers?: number[],
+    reverse = false,
+  ): void {
+    if (!this.authenticated) return;
+    const sign = reverse ? 1 : -1;
     this.sendSessionMessage({
       mouse_event: {
         mask: 3,
-        x: Math.round(-deltaX / 40),
-        y: Math.round(-deltaY / 40),
+        x: Math.round((sign * deltaX) / 40),
+        y: Math.round((sign * deltaY) / 40),
         ...(modifiers && modifiers.length > 0 ? { modifiers } : {}),
       },
     });

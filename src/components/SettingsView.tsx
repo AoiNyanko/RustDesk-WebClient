@@ -1,6 +1,13 @@
-import React, { useState } from 'react';
-import { KeyRound, Server } from 'lucide-react';
-import type { ServerConfig, ThemeMode } from '@/types';
+import React, { useRef, useState } from 'react';
+import { Copy, Download, KeyRound, RefreshCw, Server, Upload } from 'lucide-react';
+import type {
+  AudioQualityPref,
+  BrowserIdentity,
+  GameKeyboardBackendPref,
+  GameMouseBackendPref,
+  ServerConfig,
+  ThemeMode,
+} from '@/types';
 import {
   detectBrowserLocale,
   type I18nKey,
@@ -10,7 +17,11 @@ import {
 } from '@/i18n';
 import {
   clearAllSavedPasswords,
+  exportBrowserIdentityBundle,
   getSavedPasswordCount,
+  importBrowserIdentityBundle,
+  loadBrowserIdentity,
+  regenerateBrowserIdentity,
   type WebClientPreferences,
 } from '@/services/preferences';
 
@@ -41,6 +52,47 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 }) => {
   const detectedName = LOCALE_NATIVE_NAMES[detectBrowserLocale()];
   const [savedPwCount, setSavedPwCount] = useState<number>(() => getSavedPasswordCount());
+  const [identity, setIdentity] = useState<BrowserIdentity>(() => loadBrowserIdentity());
+  const [identityNotice, setIdentityNotice] = useState<string>('');
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const flashIdentityNotice = (msg: string) => {
+    setIdentityNotice(msg);
+    window.setTimeout(() => {
+      setIdentityNotice((prev) => (prev === msg ? '' : prev));
+    }, 3000);
+  };
+
+  const handleExportIdentity = () => {
+    const json = exportBrowserIdentityBundle(true);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rustdesk-webclient-identity-${identity.id}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    flashIdentityNotice(t.identityExported);
+  };
+
+  const handleImportIdentityFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = importBrowserIdentityBundle(text);
+      setIdentity(res.identity);
+      if (res.preferences) {
+        onPreferencesChange(res.preferences);
+      }
+      flashIdentityNotice(`${t.identityImported} (${res.identity.id})`);
+    } catch (err: any) {
+      flashIdentityNotice(`${t.identityImportFailed}: ${err?.message || err}`);
+    }
+  };
 
   return (
     <section style={{ maxWidth: 760, display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -235,6 +287,258 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </div>
 
+      <div className="gem-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.browserIdentityLabel}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.browserIdentityDesc}
+            </div>
+          </div>
+          <div
+            style={{
+              fontFamily: 'var(--font-mono, monospace)',
+              fontSize: 16,
+              fontWeight: 600,
+              letterSpacing: '0.06em',
+              padding: '6px 14px',
+              borderRadius: 12,
+              background: 'var(--md-surface-container-high)',
+              border: '1px solid var(--md-card-outline)',
+            }}
+          >
+            {identity.id}
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className="btn-tonal"
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(identity.id);
+                flashIdentityNotice(t.identityCopied);
+              } catch {
+                flashIdentityNotice(identity.id);
+              }
+            }}
+          >
+            <Copy size={14} />
+            <span>{t.copyId}</span>
+          </button>
+          <button
+            type="button"
+            className="btn-tonal"
+            onClick={() => {
+              const next = regenerateBrowserIdentity();
+              setIdentity(next);
+              flashIdentityNotice(`ID -> ${next.id}`);
+            }}
+          >
+            <RefreshCw size={14} />
+            <span>{t.regenerateIdentity}</span>
+          </button>
+          <button type="button" className="btn-tonal" onClick={handleExportIdentity}>
+            <Download size={14} />
+            <span>{t.exportIdentity}</span>
+          </button>
+          <button
+            type="button"
+            className="btn-tonal"
+            onClick={() => importInputRef.current?.click()}
+          >
+            <Upload size={14} />
+            <span>{t.importIdentity}</span>
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            style={{ display: 'none' }}
+            onChange={handleImportIdentityFile}
+          />
+          {identityNotice && (
+            <span style={{ fontSize: 12.5, color: 'var(--md-primary)' }}>{identityNotice}</span>
+          )}
+        </div>
+      </div>
+
+      <div className="gem-card" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ fontWeight: 600, fontSize: 14.5 }}>{t.sessionDefaultsTitle}</div>
+
+        <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, cursor: 'pointer' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.defaultPreferI444Label}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.defaultPreferI444Desc}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={preferences.defaultPreferI444}
+            onChange={(e) =>
+              onPreferencesChange({ ...preferences, defaultPreferI444: e.target.checked })
+            }
+            style={{ width: 18, height: 18, marginTop: 2, accentColor: 'var(--md-primary)' }}
+          />
+        </label>
+
+        <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, cursor: 'pointer' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.defaultShowRemoteCursorLabel}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.defaultShowRemoteCursorDesc}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={preferences.defaultShowRemoteCursor}
+            onChange={(e) =>
+              onPreferencesChange({ ...preferences, defaultShowRemoteCursor: e.target.checked })
+            }
+            style={{ width: 18, height: 18, marginTop: 2, accentColor: 'var(--md-primary)' }}
+          />
+        </label>
+
+        <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, cursor: 'pointer' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.defaultShowMyCursorLabel}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.defaultShowMyCursorDesc}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={preferences.defaultShowMyCursor}
+            onChange={(e) =>
+              onPreferencesChange({ ...preferences, defaultShowMyCursor: e.target.checked })
+            }
+            style={{ width: 18, height: 18, marginTop: 2, accentColor: 'var(--md-primary)' }}
+          />
+        </label>
+
+        <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, cursor: 'pointer' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.defaultViewOnlyLabel}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.defaultViewOnlyDesc}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={preferences.defaultViewOnly}
+            onChange={(e) =>
+              onPreferencesChange({ ...preferences, defaultViewOnly: e.target.checked })
+            }
+            style={{ width: 18, height: 18, marginTop: 2, accentColor: 'var(--md-primary)' }}
+          />
+        </label>
+
+        <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, cursor: 'pointer' }}>
+          <div>
+            <div style={{ fontWeight: 500 }}>{t.defaultReverseWheelLabel}</div>
+            <div style={{ fontSize: 12.5, color: 'var(--md-text-2)', marginTop: 2 }}>
+              {t.defaultReverseWheelDesc}
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            checked={preferences.defaultReverseMouseWheel}
+            onChange={(e) =>
+              onPreferencesChange({ ...preferences, defaultReverseMouseWheel: e.target.checked })
+            }
+            style={{ width: 18, height: 18, marginTop: 2, accentColor: 'var(--md-primary)' }}
+          />
+        </label>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div style={{ fontWeight: 500 }}>{t.defaultAudioQualityLabel}</div>
+          <select
+            value={preferences.defaultAudioQuality}
+            onChange={(e) =>
+              onPreferencesChange({
+                ...preferences,
+                defaultAudioQuality: e.target.value as AudioQualityPref,
+              })
+            }
+            style={{
+              height: 36,
+              padding: '0 14px',
+              borderRadius: 9999,
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-surface-container-high)',
+              color: 'var(--md-text)',
+              fontSize: 13.5,
+              outline: 'none',
+            }}
+          >
+            <option value="follow">{t.audioFollowHost}</option>
+            <option value="legacy">{t.audioLegacy}</option>
+            <option value="opus-low">{t.audioOpusLow}</option>
+            <option value="opus-medium">{t.audioOpusMedium}</option>
+            <option value="opus-high">{t.audioOpusHigh}</option>
+            <option value="opus-max">{t.audioOpusMax}</option>
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div style={{ fontWeight: 500 }}>{t.defaultGameMouseBackendLabel}</div>
+          <select
+            value={preferences.defaultGameMouseBackend}
+            onChange={(e) =>
+              onPreferencesChange({
+                ...preferences,
+                defaultGameMouseBackend: e.target.value as GameMouseBackendPref,
+              })
+            }
+            style={{
+              height: 36,
+              padding: '0 14px',
+              borderRadius: 9999,
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-surface-container-high)',
+              color: 'var(--md-text)',
+              fontSize: 13.5,
+              outline: 'none',
+            }}
+          >
+            <option value="auto">{t.backendAuto}</option>
+            <option value="zako">{t.backendZako}</option>
+            <option value="gvinput">{t.backendGvInput}</option>
+            <option value="uuycinput">{t.backendUuycInput}</option>
+            <option value="sendinput">{t.backendSendInput}</option>
+          </select>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16, flexWrap: 'wrap' }}>
+          <div style={{ fontWeight: 500 }}>{t.defaultGameKeyboardBackendLabel}</div>
+          <select
+            value={preferences.defaultGameKeyboardBackend}
+            onChange={(e) =>
+              onPreferencesChange({
+                ...preferences,
+                defaultGameKeyboardBackend: e.target.value as GameKeyboardBackendPref,
+              })
+            }
+            style={{
+              height: 36,
+              padding: '0 14px',
+              borderRadius: 9999,
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-surface-container-high)',
+              color: 'var(--md-text)',
+              fontSize: 13.5,
+              outline: 'none',
+            }}
+          >
+            <option value="auto">{t.backendAuto}</option>
+            <option value="gvinput">{t.backendGvInput}</option>
+            <option value="uuycinput">{t.backendUuycInput}</option>
+            <option value="sendinput">{t.backendSendInput}</option>
+          </select>
+        </div>
+      </div>
+
       <div className="gem-card" style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
         <label style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 16, cursor: 'pointer' }}>
           <div>
@@ -316,6 +620,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             [
               ['fileTransfer', t.pinFileTransfer],
               ['terminal', t.pinTerminal],
+              ['chat', t.pinChat],
               ['pointerLock', t.pinPointerLock],
               ['blockInput', t.pinBlockInput],
               ['refresh', t.pinRefresh],

@@ -2,6 +2,7 @@ import { decompress as zstdDecompress } from 'fzstd';
 import type { ConnectTarget, ServerConfig, WindowsSessionsInfo } from '@/types';
 import { buildWsUrl } from '@/services/config';
 import { rwcLog } from '@/services/logger';
+import { loadBrowserIdentity } from '@/services/preferences';
 import {
   decodeIdPk,
   decodeMessage,
@@ -509,7 +510,7 @@ export class RustDeskAuxSession {
       const lr: Record<string, any> = {
         username: this.target.id,
         password: pwdBytes,
-        my_id: 'webclient2',
+        my_id: loadBrowserIdentity().id,
         my_name: this.clientDisplayName,
         my_platform: 'Web',
         version: '1.5.5',

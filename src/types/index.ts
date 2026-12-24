@@ -8,6 +8,49 @@ export type PcSessionMenuStyle = 'pc-list' | 'web-chips';
 
 export type HudStyle = 'glass' | 'pc-passthrough';
 
+export type AudioQualityPref =
+  | 'follow'
+  | 'legacy'
+  | 'opus-low'
+  | 'opus-medium'
+  | 'opus-high'
+  | 'opus-max';
+
+export type GameMouseBackendPref = 'auto' | 'zako' | 'gvinput' | 'uuycinput' | 'sendinput';
+
+export type GameKeyboardBackendPref = 'auto' | 'gvinput' | 'uuycinput' | 'sendinput';
+
+export interface BrowserIdentity {
+  id: string;
+  createdAt: number;
+}
+
+export interface HostInputBackends {
+  zako: string;
+  gvinput: string;
+  uuycinput: string;
+  sendinput: string;
+  host_mouse_pref: string;
+  host_keyboard_pref: string;
+  active_mouse_backend: string;
+  active_keyboard_backend: string;
+  vhid_status: string;
+}
+
+export interface HostVirtualDisplayInfo {
+  iddImpl: 'amyuni_idd' | 'rustdesk_idd' | '';
+  amyuniCount: number;
+  rustdeskIndices: number[];
+  supported: boolean;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  from: 'me' | 'peer';
+  text: string;
+  timestamp: number;
+}
+
 export interface WindowsSessionItem {
   sid: number;
   name: string;
