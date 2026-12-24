@@ -22,6 +22,7 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
+  Minus,
   Monitor,
   MousePointer2,
   Palette,
@@ -174,6 +175,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
   const [showHud, setShowHud] = useState(true);
   const [showMenu, setShowMenu] = useState(false);
+  const [menuTab, setMenuTab] = useState<'video' | 'control'>('video');
   const [showAudioDropdown, setShowAudioDropdown] = useState(false);
   const [pcBarCollapsed, setPcBarCollapsed] = useState(false);
   const [pcDropdown, setPcDropdown] = useState<'none' | 'display' | 'input'>('none');
@@ -218,9 +220,15 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [keyboardAllowed, setKeyboardAllowed] = useState(true);
   const [remoteCursor, setRemoteCursor] = useState<string>('default');
   const [remoteCursorShape, setRemoteCursorShape] = useState<RemoteCursorShape | null>(null);
-  const [remoteCursorPos, setRemoteCursorPos] = useState<{ x: number; y: number } | null>(null);
-  const [localCursorClientPos, setLocalCursorClientPos] = useState<{ x: number; y: number } | null>(null);
-  const [cursorSource, setCursorSource] = useState<'local' | 'remote'>('remote');
+  const remoteCursorShapeRef = useRef<RemoteCursorShape | null>(null);
+  const remoteCursorPosRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerInsideCanvasRef = useRef<boolean>(false);
+  const cursorOverlayRef = useRef<HTMLDivElement | null>(null);
+  const showRemoteCursorRef = useRef<boolean>(initialPeerPrefs.showRemoteCursor);
+  const pointerLockedRef = useRef<boolean>(false);
+  const pointerLockModeRef = useRef<'relative' | 'game'>('relative');
+  const activeDisplayRef = useRef<DisplaySummary | undefined>(undefined);
+  const logicalSizeRef = useRef<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [showRemoteCursor, setShowRemoteCursor] = useState(initialPeerPrefs.showRemoteCursor);
   const [showMyCursor, setShowMyCursor] = useState(initialPeerPrefs.showMyCursor);
   const [viewOnly, setViewOnly] = useState(initialPeerPrefs.viewOnly);
@@ -238,11 +246,16 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [hostInputBackends, setHostInputBackends] = useState<HostInputBackends | null>(null);
   const [virtualDisplays, setVirtualDisplays] = useState<HostVirtualDisplayInfo | null>(null);
   const [pointerRawMode, setPointerRawMode] = useState<'none' | 'raw' | 'standard'>('none');
+  const [gameModeActive, setGameModeActive] = useState(false);
+  const [showGameMouseDialog, setShowGameMouseDialog] = useState(false);
   const [showChat, setShowChat] = useState(false);
+  const [chatMinimized, setChatMinimized] = useState(false);
+  const [chatPos, setChatPos] = useState<{ x: number; y: number } | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>([]);
   const [chatDraft, setChatDraft] = useState('');
   const [unreadChat, setUnreadChat] = useState(0);
   const showChatRef = useRef(false);
+  const chatMinimizedRef = useRef(false);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const viewOnlyRef = useRef(viewOnly);
   const showMyCursorRef = useRef(showMyCursor);
@@ -322,14 +335,67 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   }, [gameKeyboardBackend]);
 
   useEffect(() => {
+    showRemoteCursorRef.current = showRemoteCursor;
+  }, [showRemoteCursor]);
+
+  useEffect(() => {
+    remoteCursorShapeRef.current = remoteCursorShape;
+  }, [remoteCursorShape]);
+
+  useEffect(() => {
     showChatRef.current = showChat;
-    if (showChat) {
+    chatMinimizedRef.current = chatMinimized;
+    if (showChat && !chatMinimized) {
       setUnreadChat(0);
       window.setTimeout(() => {
         chatScrollRef.current?.scrollTo({ top: chatScrollRef.current.scrollHeight });
       }, 30);
     }
-  }, [showChat, chatMessages.length]);
+  }, [showChat, chatMinimized, chatMessages.length]);
+
+  // Direct DOM cursor overlay update: 0 React re-renders per mouse move so hardware cursor
+  // stays buttery-smooth with zero blocking feel while Web drives the cursor, and the overlay
+  // smoothly takes over when pointer leaves canvas, host moves mouse, or PointerLock is active.
+  const syncCursorOverlayDom = (forceShowFromHost = false) => {
+    const el = cursorOverlayRef.current;
+    if (!el) return;
+    const pos = remoteCursorPosRef.current;
+    const locked = pointerLockedRef.current;
+    const show = showRemoteCursorRef.current;
+    const inside = pointerInsideCanvasRef.current;
+    const shape = remoteCursorShapeRef.current;
+    const canUseHwCssCursor =
+      !locked &&
+      !viewOnlyRef.current &&
+      inside &&
+      !forceShowFromHost &&
+      (!shape || (shape.width <= 128 && shape.height <= 128));
+    if (!show || !pos || !canvasRef.current || canUseHwCssCursor) {
+      el.style.opacity = '0';
+      return;
+    }
+    const rect = canvasRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      el.style.opacity = '0';
+      return;
+    }
+    const dispX = activeDisplayRef.current?.x || 0;
+    const dispY = activeDisplayRef.current?.y || 0;
+    const lw = Math.max(1, logicalSizeRef.current.w);
+    const lh = Math.max(1, logicalSizeRef.current.h);
+    const relX = (pos.x - dispX) / lw;
+    const relY = (pos.y - dispY) / lh;
+    if (relX < -0.05 || relX > 1.05 || relY < -0.05 || relY > 1.05) {
+      el.style.opacity = '0';
+      return;
+    }
+    const px = rect.left + relX * rect.width;
+    const py = rect.top + relY * rect.height;
+    const hx = shape ? shape.hotx : 6;
+    const hy = shape ? shape.hoty : 6;
+    el.style.transform = `translate3d(${Math.round(px - hx)}px, ${Math.round(py - hy)}px, 0)`;
+    el.style.opacity = '1';
+  };
 
   const showToastNotice = (msg: string, ms = 4000) => {
     setTouchNotice(msg);
@@ -338,17 +404,18 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     }, ms);
   };
 
-  const togglePointerLock = () => {
+  const togglePointerLock = (mode: 'relative' | 'game' = 'relative') => {
     if (viewOnlyRef.current) return;
-    if (pointerLocked) {
+    if (pointerLockedRef.current) {
       document.exitPointerLock?.();
       return;
     }
     const canvas = canvasRef.current as any;
     if (!canvas?.requestPointerLock) return;
+    pointerLockModeRef.current = mode;
     canvas.focus();
     // Try raw unadjusted OS deltas first; gracefully fall back to standard PointerLock
-    // WITHOUT disabling host game input backend negotiation.
+    // WITHOUT disabling host game input backend negotiation when mode === 'game'.
     try {
       const res = canvas.requestPointerLock({ unadjustedMovement: true });
       if (res && typeof res.then === 'function') {
@@ -374,6 +441,41 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     }
   };
 
+  const handleOpenGameMouse = () => {
+    if (viewOnlyRef.current) return;
+    if (pointerLockedRef.current && gameModeActive) {
+      document.exitPointerLock?.();
+      return;
+    }
+    if (pointerLockedRef.current) {
+      document.exitPointerLock?.();
+    }
+    setShowGameMouseDialog(true);
+  };
+
+  const startChatDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement)?.closest('button')) return;
+    e.preventDefault();
+    const box = (e.currentTarget.parentElement as HTMLElement | null)?.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origX = box ? box.left : window.innerWidth - 358;
+    const origY = box ? box.top : window.innerHeight - 438;
+    const boxW = box ? box.width : 340;
+    const boxH = box ? box.height : 420;
+    const onMove = (ev: PointerEvent) => {
+      const nx = Math.max(8, Math.min(window.innerWidth - boxW - 8, origX + (ev.clientX - startX)));
+      const ny = Math.max(8, Math.min(window.innerHeight - boxH - 8, origY + (ev.clientY - startY)));
+      setChatPos({ x: Math.round(nx), y: Math.round(ny) });
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
   // Release stuck touch contacts / mouse buttons / modifier keys whenever browser window loses focus or hides
   useEffect(() => {
     const releaseLocalAndRemote = (reason: string) => {
@@ -389,28 +491,37 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       sessionRef.current?.releaseAllInputs();
     };
     const onBlur = () => {
-      setLocalCursorClientPos(null);
+      pointerInsideCanvasRef.current = false;
+      syncCursorOverlayDom();
       releaseLocalAndRemote('window blur');
     };
     const onVisibility = () => {
       if (document.hidden) {
-        setLocalCursorClientPos(null);
+        pointerInsideCanvasRef.current = false;
+        syncCursorOverlayDom();
         releaseLocalAndRemote('visibility hidden');
       }
     };
     const onPointerLockChange = () => {
       const locked = document.pointerLockElement === canvasRef.current;
+      pointerLockedRef.current = locked;
       setPointerLocked(locked);
       if (locked) {
-        // Always negotiate game input backends with the host when entering relative mode,
-        // even if the browser fell back from unadjustedMovement: true.
-        sessionRef.current?.startGameInputMode(
-          gameMouseBackendRef.current,
-          gameKeyboardBackendRef.current,
-        );
+        const isGame = pointerLockModeRef.current === 'game';
+        setGameModeActive(isGame);
+        if (isGame) {
+          // Game Mouse mode: always negotiate host input backends even if browser fell back from unadjustedMovement.
+          sessionRef.current?.startGameInputMode(
+            gameMouseBackendRef.current,
+            gameKeyboardBackendRef.current,
+          );
+        }
+        syncCursorOverlayDom();
       } else {
+        setGameModeActive(false);
         setPointerRawMode('none');
         sessionRef.current?.stopRelativeMouseMode();
+        syncCursorOverlayDom();
         releaseLocalAndRemote('pointerlock exit');
       }
     };
@@ -483,9 +594,9 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     setKeyboardAllowed(true);
     setPolicyStatus(null);
     setRemoteCursor('default');
-    setRemoteCursorPos(null);
-    setLocalCursorClientPos(null);
-    setCursorSource('remote');
+    remoteCursorPosRef.current = null;
+    pointerInsideCanvasRef.current = false;
+    syncCursorOverlayDom();
     setWindowsSessions(null);
     setHostInputBackends(null);
     setVirtualDisplays(null);
@@ -597,11 +708,13 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           setRemoteCursor(cssCursor);
         },
         onCursorShape: (shape) => {
+          remoteCursorShapeRef.current = shape;
           setRemoteCursorShape(shape);
+          syncCursorOverlayDom();
         },
         onCursorPosition: (x, y) => {
-          setRemoteCursorPos({ x, y });
-          setCursorSource('remote');
+          remoteCursorPosRef.current = { x, y };
+          syncCursorOverlayDom(true);
         },
         onAudioQualityStatus: (status) => {
           setAudioQualityStatus(status);
@@ -622,7 +735,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               timestamp: Date.now(),
             },
           ]);
-          if (!showChatRef.current) {
+          if (!showChatRef.current || chatMinimizedRef.current) {
             setUnreadChat((n) => n + 1);
           }
         },
@@ -688,6 +801,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const activeDisplay = displays[currentDisplay];
   const logicalW = activeDisplay?.width || frameSize.w || 1280;
   const logicalH = activeDisplay?.height || frameSize.h || 720;
+  activeDisplayRef.current = activeDisplay;
+  logicalSizeRef.current = { w: logicalW, h: logicalH };
 
   let canvasStyle: React.CSSProperties;
   if (scaleMode === 'original') {
@@ -814,7 +929,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         }
       }
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      setRemoteCursorPos({ x, y });
+      remoteCursorPosRef.current = { x, y };
       sessionRef.current?.sendMouseButton(e.button, true, x, y, mods);
       return;
     }
@@ -904,14 +1019,13 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           sessionRef.current?.sendMouseMoveRelative(totalDx, totalDy, mods);
           const baseX = activeDisplay?.x || 0;
           const baseY = activeDisplay?.y || 0;
-          setRemoteCursorPos((prev) =>
-            prev
-              ? {
-                  x: Math.max(baseX, Math.min(baseX + logicalW - 1, prev.x + totalDx)),
-                  y: Math.max(baseY, Math.min(baseY + logicalH - 1, prev.y + totalDy)),
-                }
-              : prev,
-          );
+          if (remoteCursorPosRef.current) {
+            remoteCursorPosRef.current = {
+              x: Math.max(baseX, Math.min(baseX + logicalW - 1, remoteCursorPosRef.current.x + totalDx)),
+              y: Math.max(baseY, Math.min(baseY + logicalH - 1, remoteCursorPosRef.current.y + totalDy)),
+            };
+            syncCursorOverlayDom();
+          }
         }
         return;
       }
@@ -937,12 +1051,12 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         }
       }
 
-      setLocalCursorClientPos({ x: e.clientX, y: e.clientY });
-      setCursorSource('local');
+      pointerInsideCanvasRef.current = true;
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      // Keep remoteCursorPos synced with Web's own absolute moves so pointerLeave never jumps back
-      // to a stale pre-Web position (host intentionally suppresses CursorPosition echo to driving conn).
-      setRemoteCursorPos({ x, y });
+      // Silently sync ref (0 React re-renders!) so hardware CSS cursor has 0ms latency while inside,
+      // and pointerLeave seamlessly hands off to the DOM overlay at this exact remote position.
+      remoteCursorPosRef.current = { x, y };
+      syncCursorOverlayDom();
       sessionRef.current?.sendMouseMove(x, y, mods);
       return;
     }
@@ -1039,7 +1153,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         return;
       }
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      setRemoteCursorPos({ x, y });
+      remoteCursorPosRef.current = { x, y };
       sessionRef.current?.sendMouseButton(e.button, false, x, y, mods);
       return;
     }
@@ -1142,53 +1256,6 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         <div className={`pc-remote-toolbar-wrap ${pcBarCollapsed ? 'is-collapsed' : ''}`}>
           {!pcBarCollapsed && (
             <div className="pc-remote-toolbar">
-              <span
-                className="remote-bar-peer"
-                style={{
-                  whiteSpace: 'nowrap',
-                  maxWidth: 148,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  fontSize: 12.5,
-                }}
-                title={peerHostname}
-              >
-                {peerHostname}
-              </span>
-              <button
-                type="button"
-                className={`status-pill ${
-                  route === 'webrtc-p2p'
-                    ? 'is-webrtc'
-                    : route === 'wss-relay' || route === 'webrtc-relay'
-                      ? 'is-relay'
-                      : ''
-                }`}
-                style={{
-                  whiteSpace: 'nowrap',
-                  border: 'none',
-                  cursor: connected ? 'pointer' : 'default',
-                  flexShrink: 0,
-                  height: 24,
-                  fontSize: 11.5,
-                }}
-                disabled={!connected}
-                title={
-                  connected
-                    ? route === 'wss-relay'
-                      ? `${routeLabel} · 点击切换 ${t.hotSwitchWebRtc}`
-                      : `${routeLabel} · 点击切换 ${t.hotSwitchWss}`
-                    : routeLabel
-                }
-                onClick={() => {
-                  if (connected) {
-                    onHotSwitchTransport(route === 'wss-relay' ? 'webrtc' : 'ws');
-                  }
-                }}
-              >
-                {routeLabel}
-              </button>
-
               {connected && (!keyboardAllowed || viewOnly) && (
                 <span className="status-pill is-relay" style={{ whiteSpace: 'nowrap', height: 24, fontSize: 11.5 }}>
                   {t.viewOnlyMode}
@@ -1266,7 +1333,12 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 title={t.chatTitle}
                 style={{ position: 'relative' }}
                 onClick={() => {
-                  setShowChat((v) => !v);
+                  if (showChat && chatMinimized) {
+                    setChatMinimized(false);
+                  } else {
+                    setShowChat((v) => !v);
+                    setChatMinimized(false);
+                  }
                   setPcDropdown('none');
                 }}
               >
@@ -1474,15 +1546,22 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             className="icon-btn"
             style={{
               position: 'relative',
-              ...(showChat
+              ...(showChat && !chatMinimized
                 ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : {}),
             }}
             title={t.chatTitle}
-            onClick={() => setShowChat((v) => !v)}
+            onClick={() => {
+              if (showChat && chatMinimized) {
+                setChatMinimized(false);
+              } else {
+                setShowChat((v) => !v);
+                setChatMinimized(false);
+              }
+            }}
           >
             <MessageSquare size={16} />
-            {unreadChat > 0 && !showChat && (
+            {unreadChat > 0 && (!showChat || chatMinimized) && (
               <span
                 style={{
                   position: 'absolute',
@@ -1498,19 +1577,35 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           </button>
         )}
 
-        {(preferences.toolbarPins.pointerLock || pointerLocked) && (
+        {(preferences.toolbarPins.pointerLock || (pointerLocked && !gameModeActive)) && (
           <button
             type="button"
             className="icon-btn"
             style={
-              pointerLocked
+              pointerLocked && !gameModeActive
                 ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
                 : undefined
             }
-            title={pointerLocked ? t.pointerLockActive : t.pointerLock}
-            onClick={togglePointerLock}
+            title={pointerLocked && !gameModeActive ? t.pointerLockActive : t.pointerLock}
+            onClick={() => togglePointerLock('relative')}
           >
             <Crosshair size={16} />
+          </button>
+        )}
+
+        {(preferences.toolbarPins.gameMouse || (pointerLocked && gameModeActive)) && (
+          <button
+            type="button"
+            className="icon-btn"
+            style={
+              pointerLocked && gameModeActive
+                ? { background: 'var(--md-selected)', color: 'var(--md-on-selected)' }
+                : undefined
+            }
+            title={pointerLocked && gameModeActive ? t.gameModeActiveLabel : t.gameMouseMode}
+            onClick={handleOpenGameMouse}
+          >
+            <Gamepad2 size={16} />
           </button>
         )}
 
@@ -2294,10 +2389,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
             className="pc-vmenu-item"
             onClick={() => {
               setPcDropdown('none');
-              togglePointerLock();
+              togglePointerLock('relative');
             }}
           >
-            {pointerLocked ? (
+            {pointerLocked && !gameModeActive ? (
               <CheckSquare size={15} color="var(--md-primary)" />
             ) : (
               <Square size={15} color="var(--md-text-3)" />
@@ -2307,106 +2402,19 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
           <button
             type="button"
-            className={`pc-vmenu-item ${pcSubmenu === 'gameInput' ? 'is-active' : ''}`}
-            onClick={() => setPcSubmenu((s) => (s === 'gameInput' ? 'none' : 'gameInput'))}
+            className="pc-vmenu-item"
+            onClick={() => {
+              setPcDropdown('none');
+              handleOpenGameMouse();
+            }}
           >
-            <Gamepad2 size={14} />
-            <span className="pc-vmenu-label">{t.gameInputSection}</span>
-            <span className="pc-vmenu-trailing">
-              <ChevronRight
-                size={14}
-                style={{
-                  transform: pcSubmenu === 'gameInput' ? 'rotate(90deg)' : undefined,
-                  transition: 'transform 0.14s ease',
-                }}
-              />
-            </span>
+            {pointerLocked && gameModeActive ? (
+              <CheckSquare size={15} color="var(--md-primary)" />
+            ) : (
+              <Gamepad2 size={15} color="var(--md-text-2)" />
+            )}
+            <span className="pc-vmenu-label">{t.gameMouseMode}</span>
           </button>
-          {pcSubmenu === 'gameInput' && (
-            <div className="pc-vmenu-sub" style={{ padding: '6px 8px', gap: 8 }}>
-              <div style={{ fontSize: 11, color: 'var(--md-text-2)' }}>{t.gameMouseBackend}</div>
-              {(
-                [
-                  ['auto', t.backendAuto, ''],
-                  ['zako', t.backendZako, hostInputBackends?.zako || ''],
-                  ['gvinput', t.backendGvInput, hostInputBackends?.gvinput || ''],
-                  ['uuycinput', t.backendUuycInput, hostInputBackends?.uuycinput || ''],
-                  ['sendinput', t.backendSendInput, hostInputBackends?.sendinput || 'ready'],
-                ] as const
-              ).map(([key, label, st]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`pc-vmenu-item ${gameMouseBackend === key ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setGameMouseBackend(key);
-                    updatePeerPrefs(target.id, { gameMouseBackend: key });
-                    if (pointerLocked) {
-                      sessionRef.current?.startGameInputMode(key, gameKeyboardBackend);
-                    }
-                  }}
-                >
-                  {gameMouseBackend === key ? <Check size={13} /> : <span style={{ width: 13 }} />}
-                  <span className="pc-vmenu-label">{label}</span>
-                  {st && (
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        color: st === 'ready' ? '#81c995' : 'var(--md-text-3)',
-                      }}
-                    >
-                      {st === 'ready' ? t.backendReady : t.backendUnavailable}
-                    </span>
-                  )}
-                </button>
-              ))}
-              <div className="pc-vmenu-divider" />
-              <div style={{ fontSize: 11, color: 'var(--md-text-2)' }}>{t.gameKeyboardBackend}</div>
-              {(
-                [
-                  ['auto', t.backendAuto, ''],
-                  ['gvinput', t.backendGvInput, hostInputBackends?.gvinput || ''],
-                  ['uuycinput', t.backendUuycInput, hostInputBackends?.uuycinput || ''],
-                  ['sendinput', t.backendSendInput, hostInputBackends?.sendinput || 'ready'],
-                ] as const
-              ).map(([key, label, st]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`pc-vmenu-item ${gameKeyboardBackend === key ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setGameKeyboardBackend(key);
-                    updatePeerPrefs(target.id, { gameKeyboardBackend: key });
-                    if (pointerLocked) {
-                      sessionRef.current?.startGameInputMode(gameMouseBackend, key);
-                    }
-                  }}
-                >
-                  {gameKeyboardBackend === key ? (
-                    <Check size={13} />
-                  ) : (
-                    <span style={{ width: 13 }} />
-                  )}
-                  <span className="pc-vmenu-label">{label}</span>
-                  {st && (
-                    <span
-                      style={{
-                        fontSize: 10.5,
-                        color: st === 'ready' ? '#81c995' : 'var(--md-text-3)',
-                      }}
-                    >
-                      {st === 'ready' ? t.backendReady : t.backendUnavailable}
-                    </span>
-                  )}
-                </button>
-              ))}
-              {pointerLocked && pointerRawMode !== 'none' && (
-                <div style={{ fontSize: 10.5, color: 'var(--md-text-2)', lineHeight: 1.35, paddingTop: 2 }}>
-                  {pointerRawMode === 'raw' ? t.pointerRawOk : t.pointerRawFallback}
-                </div>
-              )}
-            </div>
-          )}
 
           <button
             type="button"
@@ -2542,20 +2550,27 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </button>
               <button
                 type="button"
-                className={`gem-chip ${pointerLocked ? 'is-active' : ''}`}
+                className={`gem-chip ${pointerLocked && !gameModeActive ? 'is-active' : ''}`}
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                 onClick={() => {
                   setPcDropdown('none');
-                  if (pointerLocked) {
-                    document.exitPointerLock?.();
-                  } else {
-                    canvasRef.current?.focus();
-                    void (canvasRef.current as any)?.requestPointerLock?.();
-                  }
+                  togglePointerLock('relative');
                 }}
               >
                 <Crosshair size={12} />
                 <span>{t.relativeMouse}</span>
+              </button>
+              <button
+                type="button"
+                className={`gem-chip ${pointerLocked && gameModeActive ? 'is-active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => {
+                  setPcDropdown('none');
+                  handleOpenGameMouse();
+                }}
+              >
+                <Gamepad2 size={12} />
+                <span>{t.gameMouseMode}</span>
               </button>
               <button
                 type="button"
@@ -2636,6 +2651,48 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           }}
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {!isPcSessionBar && (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 6,
+                  padding: 3,
+                  borderRadius: 10,
+                  background: 'var(--md-surface-container)',
+                }}
+              >
+                <button
+                  type="button"
+                  className={`gem-chip ${menuTab === 'video' ? 'is-active' : ''}`}
+                  style={{
+                    height: 28,
+                    justifyContent: 'center',
+                    fontSize: 12,
+                    border: 'none',
+                  }}
+                  onClick={() => setMenuTab('video')}
+                >
+                  {t.menuTabVideo}
+                </button>
+                <button
+                  type="button"
+                  className={`gem-chip ${menuTab === 'control' ? 'is-active' : ''}`}
+                  style={{
+                    height: 28,
+                    justifyContent: 'center',
+                    fontSize: 12,
+                    border: 'none',
+                  }}
+                  onClick={() => setMenuTab('control')}
+                >
+                  {t.menuTabControl}
+                </button>
+              </div>
+            )}
+
+            {(isPcSessionBar || menuTab === 'video') && (
+              <>
             {isPcSessionBar && displays.length > 1 && (
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
                 <span style={{ fontSize: 11.5, color: 'var(--md-text-2)' }}>{`${t.menuDisplays}:`}</span>
@@ -3084,6 +3141,79 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </div>
             )}
 
+            {virtualDisplays?.supported && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  padding: '8px 10px',
+                  borderRadius: 10,
+                  background: 'var(--md-surface-container)',
+                  border: '1px solid var(--md-card-outline)',
+                }}
+              >
+                <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--md-text-2)' }}>
+                  {`${t.virtualDisplay} (${t.virtualDisplayCount}: ${
+                    virtualDisplays.iddImpl === 'amyuni_idd'
+                      ? virtualDisplays.amyuniCount
+                      : virtualDisplays.rustdeskIndices.length
+                  })`}
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="gem-chip"
+                    style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                    onClick={() => {
+                      const nextIdx =
+                        virtualDisplays.iddImpl === 'rustdesk_idd'
+                          ? [1, 2, 3, 4, 5].find(
+                              (i) => !virtualDisplays.rustdeskIndices.includes(i),
+                            ) ?? 1
+                          : 0;
+                      sessionRef.current?.toggleVirtualDisplay(nextIdx, true);
+                    }}
+                  >
+                    <Plus size={12} />
+                    <span>{t.virtualDisplayAdd}</span>
+                  </button>
+                  {(virtualDisplays.amyuniCount > 0 ||
+                    virtualDisplays.rustdeskIndices.length > 0) && (
+                    <button
+                      type="button"
+                      className="gem-chip"
+                      style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                      onClick={() => {
+                        const rmIdx =
+                          virtualDisplays.iddImpl === 'rustdesk_idd'
+                            ? virtualDisplays.rustdeskIndices[
+                                virtualDisplays.rustdeskIndices.length - 1
+                              ]
+                            : 0;
+                        sessionRef.current?.toggleVirtualDisplay(rmIdx, false);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      <span>{t.virtualDisplayRemove}</span>
+                    </button>
+                  )}
+                  {(virtualDisplays.amyuniCount > 1 ||
+                    virtualDisplays.rustdeskIndices.length > 1) && (
+                    <button
+                      type="button"
+                      className="gem-chip"
+                      style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
+                      onClick={() => sessionRef.current?.toggleVirtualDisplay(-1, false)}
+                    >
+                      <Trash2 size={12} color="var(--md-red)" />
+                      <span>{t.virtualDisplayRemoveAll}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
@@ -3101,6 +3231,21 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               >
                 {t.scaleOriginal}
               </button>
+              <button
+                type="button"
+                className="gem-chip"
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => sessionRef.current?.requestRefresh()}
+              >
+                <RefreshCw size={12} />
+                <span>{t.refreshVideo}</span>
+              </button>
+            </div>
+              </>
+            )}
+
+            {(isPcSessionBar || menuTab === 'control') && (
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button
                 type="button"
                 className={`gem-chip ${showRemoteCursor ? 'is-active' : ''}`}
@@ -3162,10 +3307,15 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               </button>
               <button
                 type="button"
-                className={`gem-chip ${showChat ? 'is-active' : ''}`}
+                className={`gem-chip ${showChat && !chatMinimized ? 'is-active' : ''}`}
                 style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                 onClick={() => {
-                  setShowChat((v) => !v);
+                  if (showChat && chatMinimized) {
+                    setChatMinimized(false);
+                  } else {
+                    setShowChat((v) => !v);
+                    setChatMinimized(false);
+                  }
                   setShowMenu(false);
                 }}
               >
@@ -3176,15 +3326,27 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 <>
                   <button
                     type="button"
-                    className={`gem-chip ${pointerLocked ? 'is-active' : ''}`}
+                    className={`gem-chip ${pointerLocked && !gameModeActive ? 'is-active' : ''}`}
                     style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                     onClick={() => {
                       setShowMenu(false);
-                      togglePointerLock();
+                      togglePointerLock('relative');
                     }}
                   >
                     <Crosshair size={12} />
                     <span>{t.relativeMouse}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`gem-chip ${pointerLocked && gameModeActive ? 'is-active' : ''}`}
+                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                    onClick={() => {
+                      setShowMenu(false);
+                      handleOpenGameMouse();
+                    }}
+                  >
+                    <Gamepad2 size={12} />
+                    <span>{t.gameMouseMode}</span>
                   </button>
                   <button
                     type="button"
@@ -3320,169 +3482,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 </>
               )}
             </div>
-
-            {virtualDisplays?.supported && (
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  padding: '8px 10px',
-                  borderRadius: 10,
-                  background: 'var(--md-surface-container)',
-                  border: '1px solid var(--md-card-outline)',
-                }}
-              >
-                <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--md-text-2)' }}>
-                  {`${t.virtualDisplay} (${t.virtualDisplayCount}: ${
-                    virtualDisplays.iddImpl === 'amyuni_idd'
-                      ? virtualDisplays.amyuniCount
-                      : virtualDisplays.rustdeskIndices.length
-                  })`}
-                </div>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="gem-chip"
-                    style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
-                    onClick={() => {
-                      const nextIdx =
-                        virtualDisplays.iddImpl === 'rustdesk_idd'
-                          ? [1, 2, 3, 4, 5].find(
-                              (i) => !virtualDisplays.rustdeskIndices.includes(i),
-                            ) ?? 1
-                          : 0;
-                      sessionRef.current?.toggleVirtualDisplay(nextIdx, true);
-                    }}
-                  >
-                    <Plus size={12} />
-                    <span>{t.virtualDisplayAdd}</span>
-                  </button>
-                  {(virtualDisplays.amyuniCount > 0 ||
-                    virtualDisplays.rustdeskIndices.length > 0) && (
-                    <button
-                      type="button"
-                      className="gem-chip"
-                      style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
-                      onClick={() => {
-                        const rmIdx =
-                          virtualDisplays.iddImpl === 'rustdesk_idd'
-                            ? virtualDisplays.rustdeskIndices[
-                                virtualDisplays.rustdeskIndices.length - 1
-                              ]
-                            : 0;
-                        sessionRef.current?.toggleVirtualDisplay(rmIdx, false);
-                      }}
-                    >
-                      <Trash2 size={12} />
-                      <span>{t.virtualDisplayRemove}</span>
-                    </button>
-                  )}
-                  {(virtualDisplays.amyuniCount > 1 ||
-                    virtualDisplays.rustdeskIndices.length > 1) && (
-                    <button
-                      type="button"
-                      className="gem-chip"
-                      style={{ height: 26, padding: '0 9px', fontSize: 11.5 }}
-                      onClick={() => sessionRef.current?.toggleVirtualDisplay(-1, false)}
-                    >
-                      <Trash2 size={12} color="var(--md-red)" />
-                      <span>{t.virtualDisplayRemoveAll}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
             )}
-
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-                padding: '8px 10px',
-                borderRadius: 10,
-                background: 'var(--md-surface-container)',
-                border: '1px solid var(--md-card-outline)',
-              }}
-            >
-              <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--md-text-2)' }}>
-                {t.gameInputSection}
-              </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11 }}>
-                  <span style={{ color: 'var(--md-text-3)' }}>{t.gameMouseBackend}</span>
-                  <select
-                    value={gameMouseBackend}
-                    onChange={(e) => {
-                      const next = e.target.value as GameMouseBackendPref;
-                      setGameMouseBackend(next);
-                      updatePeerPrefs(target.id, { gameMouseBackend: next });
-                      if (pointerLocked) {
-                        sessionRef.current?.startGameInputMode(next, gameKeyboardBackend);
-                      }
-                    }}
-                    style={{
-                      height: 28,
-                      padding: '0 8px',
-                      borderRadius: 8,
-                      border: '1px solid var(--md-card-outline)',
-                      background: 'var(--md-surface-container-high)',
-                      color: 'var(--md-text)',
-                      fontSize: 11.5,
-                    }}
-                  >
-                    <option value="auto">{t.backendAuto}</option>
-                    <option value="zako">
-                      {`${t.backendZako}${hostInputBackends ? ` (${hostInputBackends.zako === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
-                    </option>
-                    <option value="gvinput">
-                      {`${t.backendGvInput}${hostInputBackends ? ` (${hostInputBackends.gvinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
-                    </option>
-                    <option value="uuycinput">
-                      {`${t.backendUuycInput}${hostInputBackends ? ` (${hostInputBackends.uuycinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
-                    </option>
-                    <option value="sendinput">{t.backendSendInput}</option>
-                  </select>
-                </label>
-                <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11 }}>
-                  <span style={{ color: 'var(--md-text-3)' }}>{t.gameKeyboardBackend}</span>
-                  <select
-                    value={gameKeyboardBackend}
-                    onChange={(e) => {
-                      const next = e.target.value as GameKeyboardBackendPref;
-                      setGameKeyboardBackend(next);
-                      updatePeerPrefs(target.id, { gameKeyboardBackend: next });
-                      if (pointerLocked) {
-                        sessionRef.current?.startGameInputMode(gameMouseBackend, next);
-                      }
-                    }}
-                    style={{
-                      height: 28,
-                      padding: '0 8px',
-                      borderRadius: 8,
-                      border: '1px solid var(--md-card-outline)',
-                      background: 'var(--md-surface-container-high)',
-                      color: 'var(--md-text)',
-                      fontSize: 11.5,
-                    }}
-                  >
-                    <option value="auto">{t.backendAuto}</option>
-                    <option value="gvinput">
-                      {`${t.backendGvInput}${hostInputBackends ? ` (${hostInputBackends.gvinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
-                    </option>
-                    <option value="uuycinput">
-                      {`${t.backendUuycInput}${hostInputBackends ? ` (${hostInputBackends.uuycinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
-                    </option>
-                    <option value="sendinput">{t.backendSendInput}</option>
-                  </select>
-                </label>
-              </div>
-              {pointerLocked && pointerRawMode !== 'none' && (
-                <div style={{ fontSize: 10.5, color: 'var(--md-text-2)' }}>
-                  {pointerRawMode === 'raw' ? t.pointerRawOk : t.pointerRawFallback}
-                </div>
-              )}
-            </div>
           </div>
         </div>
       )}
@@ -3604,11 +3604,18 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         className="remote-canvas"
         style={{
           ...canvasStyle,
-          // When "Show Remote Cursor" is active, hide browser cursor so host dynamic cursor takes priority (no double cursor).
-          cursor:
-            pointerLocked || (showRemoteCursor && (localCursorClientPos || remoteCursorPos))
-              ? 'none'
-              : remoteCursor,
+          // Hardware OS cursor when Web drives pointer inside canvas (0ms latency, zero blocking feel);
+          // supports up to 128x128 HiDPI cursors natively. Hide native cursor only in PointerLock
+          // or for oversized (>128px) custom cursors; keep local default cursor in view-only mode.
+          cursor: pointerLocked
+            ? 'none'
+            : !viewOnly && showRemoteCursor && remoteCursorShape
+              ? remoteCursorShape.width <= 128 && remoteCursorShape.height <= 128
+                ? `url("${remoteCursorShape.dataUrl}") ${Math.max(0, Math.min(remoteCursorShape.width - 1, remoteCursorShape.hotx))} ${Math.max(0, Math.min(remoteCursorShape.height - 1, remoteCursorShape.hoty))}, ${remoteCursor}`
+                : 'none'
+              : viewOnly
+                ? 'default'
+                : remoteCursor,
           touchAction: 'none',
           transform:
             canvasZoom > 1.01
@@ -3620,7 +3627,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
-        onPointerLeave={() => setLocalCursorClientPos(null)}
+        onPointerLeave={() => {
+          pointerInsideCanvasRef.current = false;
+          syncCursorOverlayDom();
+        }}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onKeyDown={handleKeyDown}
@@ -3807,204 +3817,344 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         />
       )}
 
-      {/* Remote dynamic cursor overlay (anytime when Show Remote Cursor is enabled; circle only as fallback) */}
-      {connected &&
-        showRemoteCursor &&
-        canvasRef.current &&
-        (pointerLocked ? Boolean(remoteCursorPos) : Boolean(localCursorClientPos || remoteCursorPos)) &&
-        (() => {
-          let px: number;
-          let py: number;
-          if (!pointerLocked && cursorSource === 'local' && localCursorClientPos) {
-            // Non-relative mode driven by local pointer: follow immediately with zero RTT lag
-            // (host intentionally suppresses echoing CursorPosition back to the driving conn for 300ms).
-            px = localCursorClientPos.x;
-            py = localCursorClientPos.y;
-          } else if (remoteCursorPos) {
-            // Relative mode, or remote physical mouse / program warp updated CursorPosition.
-            const rect = canvasRef.current!.getBoundingClientRect();
-            const dispX = activeDisplay?.x || 0;
-            const dispY = activeDisplay?.y || 0;
-            const relX = (remoteCursorPos.x - dispX) / Math.max(1, logicalW);
-            const relY = (remoteCursorPos.y - dispY) / Math.max(1, logicalH);
-            if (relX < -0.05 || relX > 1.05 || relY < -0.05 || relY > 1.05) return null;
-            px = rect.left + relX * rect.width;
-            py = rect.top + relY * rect.height;
-          } else {
-            return null;
-          }
-
-          if (remoteCursorShape) {
-            return (
-              <img
-                src={remoteCursorShape.dataUrl}
-                alt=""
-                style={{
-                  position: 'fixed',
-                  left: Math.round(px - remoteCursorShape.hotx),
-                  top: Math.round(py - remoteCursorShape.hoty),
-                  width: remoteCursorShape.width,
-                  height: remoteCursorShape.height,
-                  pointerEvents: 'none',
-                  zIndex: 75,
-                }}
-              />
-            );
-          }
-          return (
+      {/* Zero-re-render DOM-driven remote cursor overlay (shown on pointerLeave, host warp, or PointerLock) */}
+      {connected && showRemoteCursor && (
+        <div
+          ref={cursorOverlayRef}
+          style={{
+            position: 'fixed',
+            left: 0,
+            top: 0,
+            opacity: 0,
+            willChange: 'transform',
+            pointerEvents: 'none',
+            zIndex: 75,
+          }}
+        >
+          {remoteCursorShape ? (
+            <img
+              src={remoteCursorShape.dataUrl}
+              alt=""
+              style={{
+                display: 'block',
+                width: remoteCursorShape.width,
+                height: remoteCursorShape.height,
+              }}
+            />
+          ) : (
             <div
               style={{
-                position: 'fixed',
-                left: Math.round(px - 6),
-                top: Math.round(py - 6),
                 width: 12,
                 height: 12,
                 borderRadius: '50%',
                 border: '2px solid #fff',
                 boxShadow: '0 0 4px rgba(0,0,0,0.8)',
-                pointerEvents: 'none',
-                zIndex: 75,
               }}
             />
-          );
-        })()}
+          )}
+        </div>
+      )}
 
-      {showChat && (
-        <aside
-          style={{
-            position: 'fixed',
-            right: 18,
-            bottom: 18,
-            width: 'min(340px, calc(100vw - 24px))',
-            height: 'min(420px, calc(100vh - 96px))',
-            zIndex: 220,
-            display: 'flex',
-            flexDirection: 'column',
-            borderRadius: 16,
-            background: 'var(--md-surface-container-high)',
-            border: '1px solid var(--md-card-outline)',
-            boxShadow: '0 14px 36px rgba(0, 0, 0, 0.35)',
-            overflow: 'hidden',
-          }}
-        >
+      {showGameMouseDialog && (
+        <div className="dialog-backdrop" style={{ zIndex: 560 }} onClick={() => setShowGameMouseDialog(false)}>
           <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              padding: '10px 14px',
-              borderBottom: '1px solid var(--md-card-outline)',
-            }}
+            className="dialog-card"
+            style={{ maxWidth: 440 }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
-              <MessageSquare size={15} color="var(--md-primary)" />
-              <span>{`${t.chatTitle} · ${peerHostname}`}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+              <Gamepad2 size={18} color="var(--md-primary)" />
+              <h2 style={{ margin: 0 }}>{t.gameMouseDialogTitle}</h2>
             </div>
-            <button
-              type="button"
-              className="icon-btn"
-              style={{ width: 28, height: 28 }}
-              onClick={() => setShowChat(false)}
-            >
-              <X size={15} />
-            </button>
-          </div>
-          <div
-            ref={chatScrollRef}
-            style={{
-              flex: 1,
-              overflowY: 'auto',
-              padding: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            {chatMessages.length === 0 ? (
-              <div
+            <p className="dialog-sub">{t.gameMouseDialogDesc}</p>
+
+            <div className="field-group">
+              <label>{t.gameMouseBackend}</label>
+              <select
+                value={gameMouseBackend}
+                onChange={(e) => {
+                  const next = e.target.value as GameMouseBackendPref;
+                  setGameMouseBackend(next);
+                  updatePeerPrefs(target.id, { gameMouseBackend: next });
+                }}
                 style={{
-                  margin: 'auto',
-                  fontSize: 12.5,
-                  color: 'var(--md-text-3)',
+                  width: '100%',
+                  height: 38,
+                  padding: '0 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--md-card-outline)',
+                  background: 'var(--md-surface-container-high)',
+                  color: 'var(--md-text)',
+                  fontSize: 13.5,
                 }}
               >
-                {t.chatEmpty}
-              </div>
-            ) : (
-              chatMessages.map((m) => (
-                <div
-                  key={m.id}
-                  style={{
-                    alignSelf: m.from === 'me' ? 'flex-end' : 'flex-start',
-                    maxWidth: '84%',
-                    padding: '7px 11px',
-                    borderRadius: 12,
-                    fontSize: 13,
-                    lineHeight: 1.4,
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                    background:
-                      m.from === 'me' ? 'var(--md-primary)' : 'var(--md-surface-container)',
-                    color: m.from === 'me' ? 'var(--md-on-primary, #fff)' : 'var(--md-text)',
-                  }}
-                >
-                  {m.text}
-                </div>
-              ))
-            )}
+                <option value="auto">{t.backendAuto}</option>
+                <option value="zako">
+                  {`${t.backendZako}${hostInputBackends ? ` (${hostInputBackends.zako === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
+                </option>
+                <option value="gvinput">
+                  {`${t.backendGvInput}${hostInputBackends ? ` (${hostInputBackends.gvinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
+                </option>
+                <option value="uuycinput">
+                  {`${t.backendUuycInput}${hostInputBackends ? ` (${hostInputBackends.uuycinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
+                </option>
+                <option value="sendinput">{t.backendSendInput}</option>
+              </select>
+            </div>
+
+            <div className="field-group">
+              <label>{t.gameKeyboardBackend}</label>
+              <select
+                value={gameKeyboardBackend}
+                onChange={(e) => {
+                  const next = e.target.value as GameKeyboardBackendPref;
+                  setGameKeyboardBackend(next);
+                  updatePeerPrefs(target.id, { gameKeyboardBackend: next });
+                }}
+                style={{
+                  width: '100%',
+                  height: 38,
+                  padding: '0 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--md-card-outline)',
+                  background: 'var(--md-surface-container-high)',
+                  color: 'var(--md-text)',
+                  fontSize: 13.5,
+                }}
+              >
+                <option value="auto">{t.backendAuto}</option>
+                <option value="gvinput">
+                  {`${t.backendGvInput}${hostInputBackends ? ` (${hostInputBackends.gvinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
+                </option>
+                <option value="uuycinput">
+                  {`${t.backendUuycInput}${hostInputBackends ? ` (${hostInputBackends.uuycinput === 'ready' ? t.backendReady : t.backendUnavailable})` : ''}`}
+                </option>
+                <option value="sendinput">{t.backendSendInput}</option>
+              </select>
+            </div>
+
+            <div className="dialog-actions">
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => setShowGameMouseDialog(false)}
+              >
+                {t.cancel}
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  setShowGameMouseDialog(false);
+                  togglePointerLock('game');
+                }}
+              >
+                {t.gameMouseEnter}
+              </button>
+            </div>
           </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const text = chatDraft.trim();
-              if (!text || !connected) return;
-              sessionRef.current?.sendChatMessage(text);
-              setChatMessages((prev) => [
-                ...prev,
-                {
-                  id: `me-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-                  from: 'me',
-                  text,
-                  timestamp: Date.now(),
-                },
-              ]);
-              setChatDraft('');
-            }}
+        </div>
+      )}
+
+      {showChat &&
+        (chatMinimized ? (
+          <button
+            type="button"
+            onClick={() => setChatMinimized(false)}
             style={{
-              display: 'flex',
-              gap: 6,
-              padding: '8px 10px',
-              borderTop: '1px solid var(--md-card-outline)',
+              position: 'fixed',
+              right: 18,
+              bottom: 18,
+              zIndex: 220,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              height: 38,
+              padding: '0 14px',
+              borderRadius: 9999,
+              border: '1px solid var(--md-card-outline)',
+              background: 'var(--md-surface-container-high)',
+              color: 'var(--md-text)',
+              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+              cursor: 'pointer',
+              fontSize: 13,
+              fontWeight: 500,
             }}
           >
-            <input
-              type="text"
-              value={chatDraft}
-              onChange={(e) => setChatDraft(e.target.value)}
-              placeholder={t.chatPlaceholder}
+            <MessageSquare size={15} color="var(--md-primary)" />
+            <span>{`${t.chatTitle} · ${peerHostname}`}</span>
+            {unreadChat > 0 && (
+              <span
+                style={{
+                  minWidth: 18,
+                  height: 18,
+                  padding: '0 5px',
+                  borderRadius: 9999,
+                  background: '#f28b82',
+                  color: '#1b1b1f',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {unreadChat}
+              </span>
+            )}
+          </button>
+        ) : (
+          <aside
+            style={{
+              position: 'fixed',
+              ...(chatPos
+                ? { left: chatPos.x, top: chatPos.y }
+                : { right: 18, bottom: 18 }),
+              width: 'min(340px, calc(100vw - 24px))',
+              height: 'min(420px, calc(100vh - 96px))',
+              zIndex: 220,
+              display: 'flex',
+              flexDirection: 'column',
+              borderRadius: 16,
+              background: 'var(--md-surface-container-high)',
+              border: '1px solid var(--md-card-outline)',
+              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.35)',
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              onPointerDown={startChatDrag}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '10px 14px',
+                borderBottom: '1px solid var(--md-card-outline)',
+                cursor: 'grab',
+                userSelect: 'none',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 13.5 }}>
+                <MessageSquare size={15} color="var(--md-primary)" />
+                <span>{`${t.chatTitle} · ${peerHostname}`}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  title={t.chatMinimize}
+                  onClick={() => setChatMinimized(true)}
+                >
+                  <Minus size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  title={t.close}
+                  onClick={() => setShowChat(false)}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            </div>
+            <div
+              ref={chatScrollRef}
               style={{
                 flex: 1,
-                height: 34,
-                padding: '0 10px',
-                borderRadius: 10,
-                border: '1px solid var(--md-card-outline)',
-                background: 'var(--md-surface-container)',
-                color: 'var(--md-text)',
-                fontSize: 13,
-                outline: 'none',
+                overflowY: 'auto',
+                padding: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
               }}
-            />
-            <button
-              type="submit"
-              className="btn-primary"
-              disabled={!connected || !chatDraft.trim()}
-              style={{ height: 34, padding: '0 12px', borderRadius: 10 }}
             >
-              <Send size={14} />
-            </button>
-          </form>
-        </aside>
-      )}
+              {chatMessages.length === 0 ? (
+                <div
+                  style={{
+                    margin: 'auto',
+                    fontSize: 12.5,
+                    color: 'var(--md-text-3)',
+                  }}
+                >
+                  {t.chatEmpty}
+                </div>
+              ) : (
+                chatMessages.map((m) => (
+                  <div
+                    key={m.id}
+                    style={{
+                      alignSelf: m.from === 'me' ? 'flex-end' : 'flex-start',
+                      maxWidth: '84%',
+                      padding: '7px 11px',
+                      borderRadius: 12,
+                      fontSize: 13,
+                      lineHeight: 1.4,
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      background:
+                        m.from === 'me' ? 'var(--md-primary)' : 'var(--md-surface-container)',
+                      color: m.from === 'me' ? 'var(--md-on-primary, #fff)' : 'var(--md-text)',
+                    }}
+                  >
+                    {m.text}
+                  </div>
+                ))
+              )}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const text = chatDraft.trim();
+                if (!text || !connected) return;
+                sessionRef.current?.sendChatMessage(text);
+                setChatMessages((prev) => [
+                  ...prev,
+                  {
+                    id: `me-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+                    from: 'me',
+                    text,
+                    timestamp: Date.now(),
+                  },
+                ]);
+                setChatDraft('');
+              }}
+              style={{
+                display: 'flex',
+                gap: 6,
+                padding: '8px 10px',
+                borderTop: '1px solid var(--md-card-outline)',
+              }}
+            >
+              <input
+                type="text"
+                value={chatDraft}
+                onChange={(e) => setChatDraft(e.target.value)}
+                placeholder={t.chatPlaceholder}
+                style={{
+                  flex: 1,
+                  height: 34,
+                  padding: '0 10px',
+                  borderRadius: 10,
+                  border: '1px solid var(--md-card-outline)',
+                  background: 'var(--md-surface-container)',
+                  color: 'var(--md-text)',
+                  fontSize: 13,
+                  outline: 'none',
+                }}
+              />
+              <button
+                type="submit"
+                className="btn-primary"
+                disabled={!connected || !chatDraft.trim()}
+                style={{ height: 34, padding: '0 12px', borderRadius: 10 }}
+              >
+                <Send size={14} />
+              </button>
+            </form>
+          </aside>
+        ))}
 
       <FileTransferPanel
         t={t}

@@ -386,9 +386,10 @@
 .remote-menu-popover {
   position: fixed;
   width: 344px;
-  min-width: 344px;
+  min-width: 320px;
   max-width: calc(100vw - 24px);
   box-sizing: border-box;
+  overflow-x: hidden;
   padding: 14px;
   border-radius: 18px;
   background: rgba(24, 25, 28, 0.94);

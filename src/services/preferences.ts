@@ -44,6 +44,7 @@ export interface ToolbarPinPrefs {
   terminal: boolean;
   chat: boolean;
   pointerLock: boolean;
+  gameMouse: boolean;
   blockInput: boolean;
   refresh: boolean;
   touchMode: boolean;
@@ -103,8 +104,9 @@ const DEFAULT_CUSTOM_POLICY: CustomVideoPolicyPrefs = {
 const DEFAULT_TOOLBAR_PINS: ToolbarPinPrefs = {
   fileTransfer: false,
   terminal: false,
-  chat: false,
+  chat: true,
   pointerLock: false,
+  gameMouse: false,
   blockInput: false,
   refresh: false,
   touchMode: false,
@@ -274,8 +276,9 @@ export function loadPreferences(): WebClientPreferences {
       toolbarPins: {
         fileTransfer: Boolean(tp.fileTransfer),
         terminal: Boolean(tp.terminal),
-        chat: Boolean(tp.chat),
+        chat: typeof tp.chat === 'boolean' ? tp.chat : DEFAULT_TOOLBAR_PINS.chat,
         pointerLock: Boolean(tp.pointerLock),
+        gameMouse: Boolean(tp.gameMouse),
         blockInput: Boolean(tp.blockInput),
         refresh: Boolean(tp.refresh),
         touchMode: Boolean(tp.touchMode),

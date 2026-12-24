@@ -622,6 +622,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ['terminal', t.pinTerminal],
               ['chat', t.pinChat],
               ['pointerLock', t.pinPointerLock],
+              ['gameMouse', t.pinGameMouse],
               ['blockInput', t.pinBlockInput],
               ['refresh', t.pinRefresh],
               ['touchMode', t.pinTouchMode],
