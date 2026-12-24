@@ -226,6 +226,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const cursorOverlayRef = useRef<HTMLDivElement | null>(null);
   const showRemoteCursorRef = useRef<boolean>(initialPeerPrefs.showRemoteCursor);
   const pointerLockedRef = useRef<boolean>(false);
+  const pointerLockEnteredAtRef = useRef<number>(0);
+  const relFracRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pointerLockModeRef = useRef<'relative' | 'game'>('relative');
   const activeDisplayRef = useRef<DisplaySummary | undefined>(undefined);
   const logicalSizeRef = useRef<{ w: number; h: number }>({ w: 1280, h: 720 });
@@ -507,6 +509,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
       pointerLockedRef.current = locked;
       setPointerLocked(locked);
       if (locked) {
+        pointerLockEnteredAtRef.current = performance.now();
+        relFracRef.current = { x: 0, y: 0 };
         const isGame = pointerLockModeRef.current === 'game';
         setGameModeActive(isGame);
         if (isGame) {
@@ -776,6 +780,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         preferI444: chroma444,
         showRemoteCursor,
         showMyCursor,
+        viewOnly,
         audioQuality: audioTier,
         codecPreference: codecPref,
       },
@@ -881,8 +886,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     sessionRef.current?.unlockAudio();
     if (!connected || !frameReadyRef.current) return;
     canvasRef.current?.focus();
-    if (viewOnly) return;
-    if (!pointerLocked) {
+    if (viewOnlyRef.current) return;
+    if (!pointerLockedRef.current) {
       try {
         canvasRef.current?.setPointerCapture(e.pointerId);
       } catch {}
@@ -910,7 +915,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         e.preventDefault();
       }
       const mods = extractPointerModifiers(e);
-      if (pointerLocked) {
+      if (pointerLockedRef.current) {
         sessionRef.current?.sendMouseButtonRelative(e.button, true, mods);
         return;
       }
@@ -999,34 +1004,29 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
     if (e.pointerType !== 'touch') {
       const mods = extractPointerModifiers(e);
-      if (pointerLocked) {
-        const coalesced =
-          typeof e.nativeEvent.getCoalescedEvents === 'function'
-            ? e.nativeEvent.getCoalescedEvents()
-            : null;
-        const events = coalesced && coalesced.length > 0 ? coalesced : [e.nativeEvent];
-        let totalDx = 0;
-        let totalDy = 0;
-        for (const ev of events) {
-          const dx = ev.movementX || 0;
-          const dy = ev.movementY || 0;
-          if (dx !== 0 || dy !== 0) {
-            totalDx += dx;
-            totalDy += dy;
-          }
+      if (pointerLockedRef.current) {
+        // Use nativeEvent.movementX/Y directly (NOT getCoalescedEvents, which has a known
+        // Chromium/Windows PointerLock bug that leaks OS cursor re-centering warps as huge
+        // opposite-direction snap-back deltas). Also discard any initial lock-entry warp spike.
+        const rawDx = e.nativeEvent.movementX || 0;
+        const rawDy = e.nativeEvent.movementY || 0;
+        if (
+          performance.now() - pointerLockEnteredAtRef.current < 80 &&
+          (Math.abs(rawDx) > 250 || Math.abs(rawDy) > 250)
+        ) {
+          return;
         }
-        if (totalDx !== 0 || totalDy !== 0) {
-          sessionRef.current?.sendMouseMoveRelative(totalDx, totalDy, mods);
-          const baseX = activeDisplay?.x || 0;
-          const baseY = activeDisplay?.y || 0;
-          if (remoteCursorPosRef.current) {
-            remoteCursorPosRef.current = {
-              x: Math.max(baseX, Math.min(baseX + logicalW - 1, remoteCursorPosRef.current.x + totalDx)),
-              y: Math.max(baseY, Math.min(baseY + logicalH - 1, remoteCursorPosRef.current.y + totalDy)),
-            };
-            syncCursorOverlayDom();
-          }
+        const accX = relFracRef.current.x + rawDx;
+        const accY = relFracRef.current.y + rawDy;
+        const sendDx = Math.trunc(accX);
+        const sendDy = Math.trunc(accY);
+        relFracRef.current.x = accX - sendDx;
+        relFracRef.current.y = accY - sendDy;
+        if (sendDx !== 0 || sendDy !== 0) {
+          sessionRef.current?.sendMouseMoveRelative(sendDx, sendDy, mods);
         }
+        // Do NOT locally predict remoteCursorPosRef during PointerLock: the host streams
+        // authoritative CursorPosition updates via NAME_POS, avoiding RTT snap-back jitter.
         return;
       }
 
@@ -1053,9 +1053,11 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
       pointerInsideCanvasRef.current = true;
       const { x, y } = toRemoteDesktopCoords(e.clientX, e.clientY);
-      // Silently sync ref (0 React re-renders!) so hardware CSS cursor has 0ms latency while inside,
-      // and pointerLeave seamlessly hands off to the DOM overlay at this exact remote position.
-      remoteCursorPosRef.current = { x, y };
+      // Only update local remoteCursorPosRef when Web actually drives the host cursor;
+      // in viewOnly + showMyCursor mode, remoteCursorPosRef stays on the host's real cursor.
+      if (!viewOnlyRef.current) {
+        remoteCursorPosRef.current = { x, y };
+      }
       syncCursorOverlayDom();
       sessionRef.current?.sendMouseMove(x, y, mods);
       return;
@@ -1146,9 +1148,9 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
     }
 
     if (e.pointerType !== 'touch') {
-      if (viewOnly || !frameReadyRef.current) return;
+      if (viewOnlyRef.current || !frameReadyRef.current) return;
       const mods = extractPointerModifiers(e);
-      if (pointerLocked) {
+      if (pointerLockedRef.current) {
         sessionRef.current?.sendMouseButtonRelative(e.button, false, mods);
         return;
       }
@@ -2296,9 +2298,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               setViewOnly(next);
               updatePeerPrefs(target.id, { viewOnly: next });
               if (next) {
-                if (pointerLocked) document.exitPointerLock?.();
+                if (pointerLockedRef.current) document.exitPointerLock?.();
                 sessionRef.current?.releaseAllInputs();
               }
+              sessionRef.current?.setViewOnly(next, showRemoteCursor, showMyCursor);
             }}
           >
             {viewOnly ? (
@@ -3284,9 +3287,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   setViewOnly(next);
                   updatePeerPrefs(target.id, { viewOnly: next });
                   if (next) {
-                    if (pointerLocked) document.exitPointerLock?.();
+                    if (pointerLockedRef.current) document.exitPointerLock?.();
                     sessionRef.current?.releaseAllInputs();
                   }
+                  sessionRef.current?.setViewOnly(next, showRemoteCursor, showMyCursor);
                 }}
               >
                 <Eye size={12} />

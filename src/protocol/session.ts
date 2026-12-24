@@ -159,6 +159,7 @@ export interface InitialVideoOptions {
   preferI444?: boolean;
   showRemoteCursor?: boolean;
   showMyCursor?: boolean;
+  viewOnly?: boolean;
   audioQuality?: AudioQualityPref;
   codecPreference?: CodecPreference;
 }
@@ -1418,10 +1419,12 @@ export class RustDeskWebSession {
     const initialI444 = Boolean(initOpts?.preferI444);
     this.currentCodecPref = initialCodec;
     this.preferChroma444 = initialI444;
+    const initialViewOnly = Boolean(initOpts?.viewOnly);
     const option: Record<string, any> = {
       supported_decoding: this.buildSupportedDecoding(initialCodec, initialI444),
-      show_remote_cursor: initOpts?.showRemoteCursor === false ? 1 : 2,
-      ...(initOpts?.showMyCursor ? { show_my_cursor: 2 } : {}),
+      show_remote_cursor: initialViewOnly || initOpts?.showRemoteCursor !== false ? 2 : 1,
+      ...(initialViewOnly ? { disable_keyboard: 2, disable_clipboard: 2 } : {}),
+      ...(initialViewOnly && initOpts?.showMyCursor ? { show_my_cursor: 2 } : {}),
       audio_quality_request: savedAudioTier,
     };
     if (initOpts?.quality === 'custom') {
@@ -1648,6 +1651,24 @@ export class RustDeskWebSession {
       misc: {
         option: {
           show_my_cursor: show ? 2 : 1, // BoolOption.Yes = 2, No = 1
+        },
+      },
+    });
+  }
+
+  setViewOnly(enabled: boolean, showRemoteCursor: boolean, showMyCursor: boolean): void {
+    if (!this.authenticated) return;
+    rwcLog.info(
+      'cursor',
+      `Setting view_only -> ${enabled} (disable_keyboard=${enabled}, show_my_cursor=${enabled && showMyCursor})`,
+    );
+    this.sendSessionMessage({
+      misc: {
+        option: {
+          disable_keyboard: enabled ? 2 : 1,
+          disable_clipboard: enabled ? 2 : 1,
+          show_remote_cursor: enabled || showRemoteCursor ? 2 : 1,
+          show_my_cursor: enabled && showMyCursor ? 2 : 1,
         },
       },
     });
