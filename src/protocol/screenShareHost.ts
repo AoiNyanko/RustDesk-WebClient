@@ -487,13 +487,16 @@ export class BrowserScreenShareHost {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (this.keepAliveTimer !== null) {
           window.clearInterval(this.keepAliveTimer);
           this.keepAliveTimer = null;
         }
         if (!this.stopped) {
-          rwcLog.warn('share-host', 'Signaling WS closed; reconnecting in 3s');
+          rwcLog.warn(
+            'share-host',
+            `Signaling WS closed (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ''}); reconnecting in 3s`,
+          );
           this.callbacks.onStatus('registering');
           window.setTimeout(() => {
             if (!this.stopped) {
@@ -505,20 +508,51 @@ export class BrowserScreenShareHost {
     });
   }
 
+  /**
+   * Sends a single RendezvousMessage (`PunchHoleSent` or `RelayResponse`) over a short-lived
+   * `/ws/id` connection, matching RustDesk's `rendezvous_mediator` behavior.
+   * `hbbs` closes the socket right after handling `PunchHoleSent`/`RelayResponse` (`handle_tcp`
+   * returns `false`), so sending them on the main `RegisterPk` WS would tear down registration
+   * and drop incoming `IceCandidate` / `RequestRelay` messages.
+   */
+  private sendOneShotSignaling(payload: Uint8Array, label: string): void {
+    const idUrl = buildWsUrl(this.serverConfig.idServer, 'id', this.serverConfig);
+    try {
+      const ws = new WebSocket(idUrl);
+      ws.binaryType = 'arraybuffer';
+      const closeTimer = window.setTimeout(() => {
+        try {
+          ws.close();
+        } catch {}
+      }, 5000);
+      ws.onopen = () => {
+        try {
+          ws.send(payload);
+        } catch (err) {
+          rwcLog.warn('share-host', `Failed to send ${label}`, err);
+        }
+      };
+      ws.onclose = () => window.clearTimeout(closeTimer);
+      ws.onerror = () => {
+        window.clearTimeout(closeTimer);
+        rwcLog.warn('share-host', `One-shot signaling WS error for ${label}`);
+      };
+    } catch (err) {
+      rwcLog.warn('share-host', `Failed to open one-shot WS for ${label}`, err);
+    }
+  }
+
   private startKeepAlive(): void {
     if (this.keepAliveTimer !== null) window.clearInterval(this.keepAliveTimer);
+    // `hbbs` treats an empty binary WS frame as the official keepalive that refreshes
+    // `peer.last_reg_time` and `last_activity` without closing the socket (unlike `RegisterPeer`,
+    // which causes `handle_tcp` to return `false` and disconnect).
     this.keepAliveTimer = window.setInterval(() => {
       if (this.stopped || !this.identity || !this.sigWs || this.sigWs.readyState !== WebSocket.OPEN) {
         return;
       }
-      const ping = encodeRendezvous({
-        register_peer: {
-          id: this.identity.id,
-          serial: 0,
-        },
-      });
-      this.sigWs.send(ping);
-    }, 15000);
+      this.sigWs.send(new Uint8Array(0));
+    }, 12000);
   }
 
   private async handleSignalingMessage(msg: Record<string, any>): Promise<void> {
@@ -530,6 +564,7 @@ export class BrowserScreenShareHost {
         ph.socket_addr instanceof Uint8Array ? ph.socket_addr : new Uint8Array(0);
       const relayServer = String(ph.relay_server || this.serverConfig.relayServer || this.serverConfig.idServer);
       const offerEndpoint = String(ph.webrtc_sdp_offer || '');
+      rwcLog.info('share-host', `Received PunchHole (hasWebRtcOffer=${Boolean(offerEndpoint)}, relay=${relayServer})`);
 
       let answerEndpoint = '';
       if (offerEndpoint && typeof RTCPeerConnection !== 'undefined') {
@@ -550,7 +585,7 @@ export class BrowserScreenShareHost {
           webrtc_sdp_answer: answerEndpoint || undefined,
         },
       });
-      this.sigWs?.send(sent);
+      this.sendOneShotSignaling(sent, 'PunchHoleSent');
       return;
     }
 
@@ -578,8 +613,9 @@ export class BrowserScreenShareHost {
         rr.relay_server || this.serverConfig.relayServer || this.serverConfig.idServer,
       );
       if (!uuid) return;
+      rwcLog.info('share-host', `Received RequestRelay (relay=${relayHost})`);
 
-      // Reply RelayResponse to hbbs so the viewer receives our signed PK + relay acknowledgement
+      // Reply RelayResponse via one-shot WS so hbbs forwards our signed PK without closing sigWs
       const reply = encodeRendezvous({
         relay_response: {
           socket_addr: viewerAddr,
@@ -589,7 +625,7 @@ export class BrowserScreenShareHost {
           version: '1.5.5',
         },
       });
-      this.sigWs?.send(reply);
+      this.sendOneShotSignaling(reply, 'RelayResponse');
       await this.acceptWssRelay(uuid, relayHost);
     }
   }
