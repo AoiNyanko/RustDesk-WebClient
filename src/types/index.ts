@@ -1,6 +1,6 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type NavTab = 'connect' | 'online' | 'addressbook' | 'settings';
+export type NavTab = 'connect' | 'share' | 'online' | 'addressbook' | 'settings';
 
 export type WorkspaceLayout = 'modern' | 'classic-pc' | 'classic-pc-full';
 

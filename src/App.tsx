@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookMarked,
+  Download,
   LogIn,
   LogOut,
   Menu,
   Monitor,
+  MonitorUp,
   Moon,
   RefreshCw,
   Settings,
@@ -60,6 +62,7 @@ import {
 } from '@/services/history';
 import { ConnectHero } from '@/components/ConnectHero';
 import { PeerGridView } from '@/components/PeerGridView';
+import { ScreenShareView } from '@/components/ScreenShareView';
 import { SettingsView } from '@/components/SettingsView';
 import { RemoteSessionView } from '@/components/RemoteSessionView';
 import { FileTransferPanel } from '@/components/FileTransferPanel';
@@ -72,7 +75,7 @@ import { ServerConfigDialog } from '@/components/ServerConfigDialog';
 import { getOnlinePollIntervalMs, queryPeerOnlineStates } from '@/protocol/onlinePoller';
 
 const THEME_KEY = 'rwc_theme';
-const TAB_ROUTES: NavTab[] = ['connect', 'online', 'addressbook', 'settings'];
+const TAB_ROUTES: NavTab[] = ['connect', 'share', 'online', 'addressbook', 'settings'];
 
 function parseHashRoute(): { tab?: NavTab; peerId?: string } {
   const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].replace(/^\/+|\/+$/g, '').trim();
@@ -144,6 +147,28 @@ export const App: React.FC = () => {
 
   const [showLogin, setShowLogin] = useState(false);
   const [showServerCfg, setShowServerCfg] = useState(false);
+  const [shareActive, setShareActive] = useState(false);
+  const [installPromptEvt, setInstallPromptEvt] = useState<{
+    prompt: () => Promise<void>;
+    userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+  } | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvt(e as unknown as {
+        prompt: () => Promise<void>;
+        userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+      });
+    };
+    const onInstalled = () => setInstallPromptEvt(null);
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -447,13 +472,15 @@ export const App: React.FC = () => {
     }
   }, [isFullPcLayout, activeTab]);
 
-  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number }> = isFullPcLayout
+  const navItems: Array<{ id: NavTab; label: string; icon: React.ReactNode; badge?: number; live?: boolean }> = isFullPcLayout
     ? [
         { id: 'connect', label: t.navConnect, icon: <Zap size={18} /> },
+        { id: 'share', label: t.navShare, icon: <MonitorUp size={18} />, live: shareActive },
         { id: 'settings', label: t.navSettings, icon: <Settings size={18} /> },
       ]
     : [
         { id: 'connect', label: t.navConnect, icon: <Zap size={18} /> },
+        { id: 'share', label: t.navShare, icon: <MonitorUp size={18} />, live: shareActive },
         {
           id: 'online',
           label: t.navOnline,
@@ -471,6 +498,7 @@ export const App: React.FC = () => {
 
   const pageTitleMap: Record<NavTab, string> = {
     connect: t.navConnect,
+    share: t.navShare,
     online: t.navOnline,
     addressbook: t.navAddressBook,
     settings: t.navSettings,
@@ -501,6 +529,18 @@ export const App: React.FC = () => {
             >
               {item.icon}
               <span className="rail-label">{item.label}</span>
+              {item.live && (
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: '50%',
+                    background: '#34d399',
+                    marginLeft: 'auto',
+                    flexShrink: 0,
+                  }}
+                />
+              )}
               {typeof item.badge === 'number' && !railCollapsed && (
                 <span className="rail-badge">{item.badge}</span>
               )}
@@ -523,6 +563,23 @@ export const App: React.FC = () => {
           </div>
 
           <div className="topbar-actions">
+            {installPromptEvt && (
+              <button
+                type="button"
+                className="btn-tonal"
+                style={{ height: 36, padding: '0 12px', fontSize: 13 }}
+                title={t.installApp}
+                onClick={() => {
+                  const evt = installPromptEvt;
+                  setInstallPromptEvt(null);
+                  void evt.prompt().catch(() => {});
+                }}
+              >
+                <Download size={14} />
+                <span>{t.installApp}</span>
+              </button>
+            )}
+
             {(user || history.length > 0) && (
               <button
                 type="button"
@@ -605,6 +662,16 @@ export const App: React.FC = () => {
             />
           )}
 
+          {(activeTab === 'share' || shareActive) && (
+            <ScreenShareView
+              t={t}
+              serverConfig={serverConfig}
+              displayName={clientDisplayName}
+              visible={activeTab === 'share'}
+              onActiveChange={setShareActive}
+            />
+          )}
+
           {activeTab === 'online' && (
             <PeerGridView
               t={t}
@@ -649,6 +716,16 @@ export const App: React.FC = () => {
               }}
               serverConfig={serverConfig}
               onOpenServerConfig={() => setShowServerCfg(true)}
+            />
+          )}
+
+          {(activeTab === 'share' || shareActive) && (
+            <ScreenShareView
+              t={t}
+              serverConfig={serverConfig}
+              displayName={clientDisplayName}
+              visible={activeTab === 'share'}
+              onActiveChange={setShareActive}
             />
           )}
         </main>

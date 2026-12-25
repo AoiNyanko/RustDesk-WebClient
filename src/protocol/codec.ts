@@ -41,6 +41,16 @@ export function decodeMessage(bytes: Uint8Array): Record<string, any> {
   });
 }
 
+export function encodeIdPk(payload: {
+  id: string;
+  pk: Uint8Array;
+  dtls_fingerprint?: string;
+  kx_version?: number;
+}): Uint8Array {
+  const msg = IdPkType.create(payload);
+  return IdPkType.encode(msg).finish();
+}
+
 export function decodeIdPk(bytes: Uint8Array): {
   id: string;
   pk: Uint8Array;

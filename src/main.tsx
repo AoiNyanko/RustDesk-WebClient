@@ -9,3 +9,13 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>,
 );
+
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('/webclient2/sw.js', { scope: '/webclient2/' })
+      .catch(() => {
+        // Ignore registration failures on self-signed / non-SW contexts
+      });
+  });
+}

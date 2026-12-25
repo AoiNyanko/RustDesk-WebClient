@@ -97,6 +97,38 @@ export async function createSessionKeyHandshake(peerSignPk: Uint8Array): Promise
   };
 }
 
+export async function createHostBoxKeyPair(): Promise<{
+  publicKey: Uint8Array;
+  privateKey: Uint8Array;
+}> {
+  const sodium = await getSodium();
+  return sodium.crypto_box_keypair();
+}
+
+export async function signWithHostKey(
+  payload: Uint8Array,
+  signPrivateKey: Uint8Array,
+): Promise<Uint8Array> {
+  const sodium = await getSodium();
+  return sodium.crypto_sign(payload, signPrivateKey);
+}
+
+export async function unsealViewerSessionKey(
+  viewerAsymmetricPk: Uint8Array,
+  sealedSymmetricKey: Uint8Array,
+  hostBoxPrivateKey: Uint8Array,
+): Promise<SodiumEncryptor> {
+  const sodium = await getSodium();
+  const zeroNonce = new Uint8Array(sodium.crypto_box_NONCEBYTES);
+  const symKey = sodium.crypto_box_open_easy(
+    sealedSymmetricKey,
+    zeroNonce,
+    viewerAsymmetricPk,
+    hostBoxPrivateKey,
+  );
+  return new SodiumEncryptor(sodium, symKey);
+}
+
 function sha256Fallback(data: Uint8Array): Uint8Array {
   const K = new Uint32Array([
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

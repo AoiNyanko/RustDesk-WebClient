@@ -177,6 +177,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [showMenu, setShowMenu] = useState(false);
   const [menuTab, setMenuTab] = useState<'video' | 'control'>('video');
   const [showAudioDropdown, setShowAudioDropdown] = useState(false);
+  const [capsuleCollapsed, setCapsuleCollapsed] = useState(false);
+  const [showAdvancedVideo, setShowAdvancedVideo] = useState(false);
   const [pcBarCollapsed, setPcBarCollapsed] = useState(false);
   const [pcDropdown, setPcDropdown] = useState<'none' | 'display' | 'input'>('none');
   const [pcSubmenu, setPcSubmenu] = useState<
@@ -209,6 +211,15 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const [customPolicy, setCustomPolicy] = useState<CustomVideoPolicyPrefs>(
     initialPeerPrefs.customVideoPolicy,
   );
+  const [appliedCustomPolicy, setAppliedCustomPolicy] = useState<CustomVideoPolicyPrefs>(
+    initialPeerPrefs.customVideoPolicy,
+  );
+  const customPolicyDirty =
+    customPolicy.targetBitrateKbps !== appliedCustomPolicy.targetBitrateKbps ||
+    customPolicy.referenceBitrateKbps !== appliedCustomPolicy.referenceBitrateKbps ||
+    customPolicy.minFps !== appliedCustomPolicy.minFps ||
+    customPolicy.maxFps !== appliedCustomPolicy.maxFps ||
+    customPolicy.followTargetBitrate !== appliedCustomPolicy.followTargetBitrate;
   const [policyStatus, setPolicyStatus] = useState<PolicyReplyInfo | null>(null);
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [peerSupportsMultiTouch, setPeerSupportsMultiTouch] = useState(false);
@@ -1228,9 +1239,21 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   };
 
   const handleToggleFullscreen = () => {
+    const navKb = (navigator as unknown as {
+      keyboard?: { lock?: (keys?: string[]) => Promise<void>; unlock?: () => void };
+    }).keyboard;
     if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
-      void document.documentElement.requestFullscreen().catch(() => {});
+      void document.documentElement
+        .requestFullscreen()
+        .then(() => {
+          // Best-effort system key capture (Alt+Tab / Meta) in Chromium fullscreen / PWA standalone mode
+          if (navKb?.lock) {
+            void navKb.lock(['AltLeft', 'AltRight', 'Tab', 'MetaLeft', 'MetaRight']).catch(() => {});
+          }
+        })
+        .catch(() => {});
     } else if (document.fullscreenElement) {
+      navKb?.unlock?.();
       void document.exitFullscreen().catch(() => {});
     }
   };
@@ -1396,6 +1419,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           </button>
         </div>
       ) : (
+        <div className={`remote-floating-bar-wrap ${capsuleCollapsed ? 'is-collapsed' : ''}`}>
+          {!capsuleCollapsed && (
         <div className="remote-floating-bar" style={{ gap: 6, flexWrap: 'nowrap' }}>
         <span
           className="remote-bar-peer"
@@ -1422,8 +1447,8 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           title={
             connected
               ? route === 'wss-relay'
-                ? `${routeLabel} · 点击切换 ${t.hotSwitchWebRtc}`
-                : `${routeLabel} · 点击切换 ${t.hotSwitchWss}`
+                ? `${routeLabel} · ${t.hotSwitchWebRtc}`
+                : `${routeLabel} · ${t.hotSwitchWss}`
               : routeLabel
           }
           onClick={() => {
@@ -1442,18 +1467,22 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
         )}
 
         {displays.length > 1 && (
-          <button
-            type="button"
-            className="icon-btn"
-            title={`Display ${currentDisplay + 1}/${displays.length}`}
-            onClick={() => {
-              const next = (currentDisplay + 1) % displays.length;
-              setCurrentDisplay(next);
-              sessionRef.current?.switchDisplay(next);
-            }}
-          >
-            <Monitor size={16} />
-          </button>
+          <div className="capsule-display-pills" role="group" aria-label={t.menuDisplays}>
+            {displays.slice(0, 6).map((d, idx) => (
+              <button
+                key={idx}
+                type="button"
+                className={`capsule-display-pill ${currentDisplay === idx ? 'is-active' : ''}`}
+                title={`#${idx + 1} (${d.width}×${d.height})`}
+                onClick={() => {
+                  setCurrentDisplay(idx);
+                  sessionRef.current?.switchDisplay(idx);
+                }}
+              >
+                #{idx + 1}
+              </button>
+            ))}
+          </div>
         )}
 
         <button
@@ -1747,6 +1776,26 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           <span>{t.disconnect}</span>
         </button>
       </div>
+          )}
+          <button
+            type="button"
+            className="capsule-collapse-handle"
+            title={capsuleCollapsed ? t.expandCapsule : t.collapseCapsule}
+            onClick={() => {
+              setCapsuleCollapsed((v) => !v);
+              setShowMenu(false);
+            }}
+          >
+            {capsuleCollapsed ? (
+              <>
+                <ChevronDown size={12} />
+                <span>{peerHostname}</span>
+              </>
+            ) : (
+              <ChevronUp size={12} />
+            )}
+          </button>
+        </div>
       )}
 
       {/* RustDesk PC Vertical List Menus (when PC toolbar + pc-list style is active) */}
@@ -2643,15 +2692,19 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
       {((!isPcSessionBar && showMenu) || (isPcSessionBar && !isPcListMenu && pcDropdown === 'display')) && (
         <div
-          className="remote-menu-popover"
-          style={{
-            top: isPcSessionBar ? 52 : 70,
-            left: '50%',
-            right: 'auto',
-            transform: 'translateX(-50%)',
-            maxHeight: 'calc(100vh - 96px)',
-            overflowY: 'auto',
-          }}
+          className={isPcSessionBar ? 'remote-menu-popover' : 'capsule-menu-sheet'}
+          style={
+            isPcSessionBar
+              ? {
+                  top: 52,
+                  left: '50%',
+                  right: 'auto',
+                  transform: 'translateX(-50%)',
+                  maxHeight: 'calc(100vh - 96px)',
+                  overflowY: 'auto',
+                }
+              : undefined
+          }
         >
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {!isPcSessionBar && (
@@ -2790,7 +2843,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 8,
+                  gap: 10,
                   padding: '10px 12px',
                   borderRadius: 14,
                   background: 'var(--md-surface-container)',
@@ -2798,88 +2851,10 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                   fontSize: 12,
                 }}
               >
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 4,
-                      opacity: peerSupportsCustomPolicy ? 1 : 0.42,
-                    }}
-                  >
-                    <span style={{ color: 'var(--md-text-2)' }}>{t.minFps}</span>
-                    <input
-                      type="number"
-                      disabled={!peerSupportsCustomPolicy}
-                      min={5}
-                      max={customPolicy.unlockHighFps ? 240 : 120}
-                      value={customPolicy.minFps}
-                      onChange={(e) =>
-                        setCustomPolicy((p) => ({
-                          ...p,
-                          minFps: Math.max(5, Math.min(p.maxFps, Number(e.target.value) || 5)),
-                        }))
-                      }
-                      style={{
-                        height: 30,
-                        padding: '0 8px',
-                        borderRadius: 10,
-                        border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-field)',
-                        color: 'var(--md-text)',
-                        fontSize: 12.5,
-                      }}
-                    />
-                  </label>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ color: 'var(--md-text-2)' }}>{t.maxFps}</span>
-                    <input
-                      type="number"
-                      min={customPolicy.minFps}
-                      max={customPolicy.unlockHighFps ? 240 : 120}
-                      step={customPolicy.unlockHighFps ? 5 : 1}
-                      value={customPolicy.maxFps}
-                      onChange={(e) => {
-                        const cap = customPolicy.unlockHighFps ? 240 : 120;
-                        setCustomPolicy((p) => ({
-                          ...p,
-                          maxFps: Math.max(p.minFps, Math.min(cap, Number(e.target.value) || 60)),
-                        }));
-                      }}
-                      style={{
-                        height: 30,
-                        padding: '0 8px',
-                        borderRadius: 10,
-                        border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-field)',
-                        color: 'var(--md-text)',
-                        fontSize: 12.5,
-                      }}
-                    />
-                  </label>
-                </div>
-
-                <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={customPolicy.unlockHighFps}
-                    onChange={(e) => {
-                      const unlock = e.target.checked;
-                      setCustomPolicy((p) => ({
-                        ...p,
-                        unlockHighFps: unlock,
-                        maxFps: unlock ? p.maxFps : Math.min(120, p.maxFps),
-                        minFps: unlock ? p.minFps : Math.min(120, p.minFps),
-                      }));
-                    }}
-                    style={{ accentColor: 'var(--md-primary)' }}
-                  />
-                  <span>{t.unlock240Fps}</span>
-                </label>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                  <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                    <span style={{ color: 'var(--md-text-2)', display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+                {/* Primary slider 1: Target bitrate */}
+                <div className="capsule-slider-row">
+                  <div className="capsule-slider-head">
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                       <span>{t.targetBitrate}</span>
                       {!peerSupportsCustomPolicy && (
                         <span style={{ fontSize: 10.5, opacity: 0.78 }}>
@@ -2893,108 +2868,263 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         </span>
                       )}
                     </span>
-                    <input
-                      type="number"
-                      min={MIN_CUSTOM_BITRATE_KBPS}
-                      max={MAX_CUSTOM_BITRATE_KBPS}
-                      step={500}
-                      value={customPolicy.targetBitrateKbps}
-                      onChange={(e) => {
-                        const v = Math.max(
-                          MIN_CUSTOM_BITRATE_KBPS,
-                          Math.min(MAX_CUSTOM_BITRATE_KBPS, Number(e.target.value) || MIN_CUSTOM_BITRATE_KBPS),
-                        );
-                        setCustomPolicy((p) => ({
-                          ...p,
-                          targetBitrateKbps: v,
-                          referenceBitrateKbps: p.followTargetBitrate
-                            ? computeDefaultReferenceBitrate(v)
-                            : Math.min(v, p.referenceBitrateKbps),
-                        }));
-                      }}
-                      style={{
-                        height: 30,
-                        padding: '0 8px',
-                        borderRadius: 10,
-                        border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-field)',
-                        color: 'var(--md-text)',
-                        fontSize: 12.5,
-                      }}
-                    />
-                  </label>
-                  <label
+                    <span className="capsule-num-wrap">
+                      <input
+                        type="number"
+                        className="capsule-num-input"
+                        min={MIN_CUSTOM_BITRATE_KBPS}
+                        max={MAX_CUSTOM_BITRATE_KBPS}
+                        step={500}
+                        value={customPolicy.targetBitrateKbps}
+                        onChange={(e) => {
+                          const v = Math.max(
+                            MIN_CUSTOM_BITRATE_KBPS,
+                            Math.min(MAX_CUSTOM_BITRATE_KBPS, Number(e.target.value) || MIN_CUSTOM_BITRATE_KBPS),
+                          );
+                          setCustomPolicy((p) => ({
+                            ...p,
+                            targetBitrateKbps: v,
+                            referenceBitrateKbps: p.followTargetBitrate
+                              ? computeDefaultReferenceBitrate(v)
+                              : Math.min(v, p.referenceBitrateKbps),
+                          }));
+                        }}
+                      />
+                      <span style={{ color: 'var(--md-text-3)', fontSize: 11 }}>kb/s</span>
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="capsule-range"
+                    min={MIN_CUSTOM_BITRATE_KBPS}
+                    max={Math.min(MAX_CUSTOM_BITRATE_KBPS, 85000)}
+                    step={500}
+                    value={Math.min(85000, customPolicy.targetBitrateKbps)}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCustomPolicy((p) => ({
+                        ...p,
+                        targetBitrateKbps: v,
+                        referenceBitrateKbps: p.followTargetBitrate
+                          ? computeDefaultReferenceBitrate(v)
+                          : Math.min(v, p.referenceBitrateKbps),
+                      }));
+                    }}
+                  />
+                </div>
+
+                {/* Primary slider 2: Max FPS */}
+                <div className="capsule-slider-row">
+                  <div className="capsule-slider-head">
+                    <span>{t.maxFps}</span>
+                    <span className="capsule-num-wrap">
+                      <input
+                        type="number"
+                        className="capsule-num-input"
+                        style={{ width: 46 }}
+                        min={customPolicy.minFps}
+                        max={customPolicy.unlockHighFps ? 240 : 120}
+                        step={customPolicy.unlockHighFps ? 5 : 1}
+                        value={customPolicy.maxFps}
+                        onChange={(e) => {
+                          const cap = customPolicy.unlockHighFps ? 240 : 120;
+                          setCustomPolicy((p) => ({
+                            ...p,
+                            maxFps: Math.max(p.minFps, Math.min(cap, Number(e.target.value) || 60)),
+                          }));
+                        }}
+                      />
+                      <span style={{ color: 'var(--md-text-3)', fontSize: 11 }}>FPS</span>
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    className="capsule-range"
+                    min={Math.max(5, customPolicy.minFps)}
+                    max={customPolicy.unlockHighFps ? 240 : 120}
+                    step={customPolicy.unlockHighFps ? 5 : 1}
+                    value={customPolicy.maxFps}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setCustomPolicy((p) => ({
+                        ...p,
+                        maxFps: Math.max(p.minFps, v),
+                      }));
+                    }}
+                  />
+                </div>
+
+                {/* Collapsible Advanced Options (Min FPS / Reference bitrate / Unlock 240 FPS) */}
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedVideo((v) => !v)}
+                  style={{
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--md-text-2)',
+                    padding: '2px 0',
+                    fontSize: 11.5,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <span>
+                    {t.advancedOptions} ({(customPolicy.referenceBitrateKbps / 1000).toFixed(1)} Mb/s · ≥{customPolicy.minFps} FPS)
+                  </span>
+                  {showAdvancedVideo ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+
+                {showAdvancedVideo && (
+                  <div
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
-                      gap: 4,
-                      opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                      gap: 8,
+                      paddingTop: 6,
+                      borderTop: '1px solid var(--md-line)',
                     }}
                   >
-                    <span style={{ color: 'var(--md-text-2)' }}>{t.referenceBitrate}</span>
-                    <input
-                      type="number"
-                      disabled={!peerSupportsCustomPolicy}
-                      min={200}
-                      max={customPolicy.targetBitrateKbps}
-                      step={500}
-                      value={customPolicy.referenceBitrateKbps}
-                      onChange={(e) => {
-                        const v = Math.max(
-                          200,
-                          Math.min(customPolicy.targetBitrateKbps, Number(e.target.value) || 200),
-                        );
-                        setCustomPolicy((p) => ({
-                          ...p,
-                          referenceBitrateKbps: v,
-                          followTargetBitrate: false,
-                        }));
-                      }}
-                      style={{
-                        height: 30,
-                        padding: '0 8px',
-                        borderRadius: 10,
-                        border: '1px solid var(--md-card-outline)',
-                        background: 'var(--md-field)',
-                        color: 'var(--md-text)',
-                        fontSize: 12.5,
-                      }}
-                    />
-                  </label>
-                </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <label
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                          opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                        }}
+                      >
+                        <span style={{ color: 'var(--md-text-2)', fontSize: 11.5 }}>{t.minFps}</span>
+                        <span className="capsule-num-wrap" style={{ justifyContent: 'space-between', height: 28 }}>
+                          <input
+                            type="number"
+                            className="capsule-num-input"
+                            style={{ width: '100%', textAlign: 'left' }}
+                            disabled={!peerSupportsCustomPolicy}
+                            min={5}
+                            max={customPolicy.unlockHighFps ? 240 : 120}
+                            value={customPolicy.minFps}
+                            onChange={(e) =>
+                              setCustomPolicy((p) => ({
+                                ...p,
+                                minFps: Math.max(5, Math.min(p.maxFps, Number(e.target.value) || 5)),
+                              }))
+                            }
+                          />
+                          <span style={{ color: 'var(--md-text-3)', fontSize: 11 }}>FPS</span>
+                        </span>
+                      </label>
+                      <label
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                          opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                        }}
+                      >
+                        <span style={{ color: 'var(--md-text-2)', fontSize: 11.5 }}>{t.referenceBitrate}</span>
+                        <span className="capsule-num-wrap" style={{ justifyContent: 'space-between', height: 28 }}>
+                          <input
+                            type="number"
+                            className="capsule-num-input"
+                            style={{ width: '100%', textAlign: 'left' }}
+                            disabled={!peerSupportsCustomPolicy}
+                            min={200}
+                            max={customPolicy.targetBitrateKbps}
+                            step={500}
+                            value={customPolicy.referenceBitrateKbps}
+                            onChange={(e) => {
+                              const v = Math.max(
+                                200,
+                                Math.min(customPolicy.targetBitrateKbps, Number(e.target.value) || 200),
+                              );
+                              setCustomPolicy((p) => ({
+                                ...p,
+                                referenceBitrateKbps: v,
+                                followTargetBitrate: false,
+                              }));
+                            }}
+                          />
+                          <span style={{ color: 'var(--md-text-3)', fontSize: 11 }}>kb/s</span>
+                        </span>
+                      </label>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          cursor: peerSupportsCustomPolicy ? 'pointer' : 'not-allowed',
+                          opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={!peerSupportsCustomPolicy}
+                          checked={customPolicy.followTargetBitrate}
+                          onChange={(e) => {
+                            const follow = e.target.checked;
+                            setCustomPolicy((p) => ({
+                              ...p,
+                              followTargetBitrate: follow,
+                              referenceBitrateKbps: follow
+                                ? computeDefaultReferenceBitrate(p.targetBitrateKbps)
+                                : p.referenceBitrateKbps,
+                            }));
+                          }}
+                          style={{ accentColor: 'var(--md-primary)' }}
+                        />
+                        <span>{t.followTarget}</span>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 11.5 }}>
+                        <input
+                          type="checkbox"
+                          checked={customPolicy.unlockHighFps}
+                          onChange={(e) => {
+                            const unlock = e.target.checked;
+                            setCustomPolicy((p) => ({
+                              ...p,
+                              unlockHighFps: unlock,
+                              maxFps: unlock ? p.maxFps : Math.min(120, p.maxFps),
+                              minFps: unlock ? p.minFps : Math.min(120, p.minFps),
+                            }));
+                          }}
+                          style={{ accentColor: 'var(--md-primary)' }}
+                        />
+                        <span>{t.unlock240Fps}</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <label
+                  <span
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      cursor: peerSupportsCustomPolicy ? 'pointer' : 'not-allowed',
-                      opacity: peerSupportsCustomPolicy ? 1 : 0.42,
+                      fontSize: 11,
+                      color: customPolicyDirty
+                        ? '#fbbf24'
+                        : policyStatus
+                          ? policyStatus.accepted
+                            ? 'var(--md-primary)'
+                            : '#f28b82'
+                          : 'var(--md-text-3)',
                     }}
                   >
-                    <input
-                      type="checkbox"
-                      disabled={!peerSupportsCustomPolicy}
-                      checked={customPolicy.followTargetBitrate}
-                      onChange={(e) => {
-                        const follow = e.target.checked;
-                        setCustomPolicy((p) => ({
-                          ...p,
-                          followTargetBitrate: follow,
-                          referenceBitrateKbps: follow
-                            ? computeDefaultReferenceBitrate(p.targetBitrateKbps)
-                            : p.referenceBitrateKbps,
-                        }));
-                      }}
-                      style={{ accentColor: 'var(--md-primary)' }}
-                    />
-                    <span>{t.followTarget}</span>
-                  </label>
+                    {customPolicyDirty
+                      ? t.policyDirtyHint
+                      : policyStatus
+                        ? policyStatus.accepted
+                          ? `${t.policyApplied}: ${policyStatus.appliedBitrateKbps || policyStatus.targetBitrateKbps} kb/s · ${policyStatus.appliedFps || policyStatus.maxFps} FPS`
+                          : policyStatus.reason || 'Rejected'
+                        : `${(customPolicy.targetBitrateKbps / 1000).toFixed(1)} Mb/s · ${customPolicy.maxFps} FPS`}
+                  </span>
                   <button
                     type="button"
-                    className="btn-primary"
-                    style={{ height: 28, padding: '0 12px', fontSize: 12 }}
+                    className={`btn-primary ${customPolicyDirty ? 'btn-apply-dirty' : ''}`}
+                    style={{ height: 28, padding: '0 13px', fontSize: 12, flexShrink: 0 }}
                     onClick={() => {
                       const effectiveRef = customPolicy.followTargetBitrate
                         ? computeDefaultReferenceBitrate(customPolicy.targetBitrateKbps)
@@ -3004,6 +3134,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                         referenceBitrateKbps: effectiveRef,
                       };
                       setCustomPolicy(normalizedPolicy);
+                      setAppliedCustomPolicy(normalizedPolicy);
                       const nextPrefs: WebClientPreferences = {
                         ...preferences,
                         defaultQuality: 'custom',
@@ -3025,18 +3156,6 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
                     {t.applyPolicy}
                   </button>
                 </div>
-                {policyStatus && (
-                  <div
-                    style={{
-                      fontSize: 11,
-                      color: policyStatus.accepted ? 'var(--md-primary)' : '#f28b82',
-                    }}
-                  >
-                    {policyStatus.accepted
-                      ? `${t.policyApplied}: ${policyStatus.appliedBitrateKbps || policyStatus.targetBitrateKbps} kb/s (${policyStatus.referenceBitrateKbps} ref) · ${policyStatus.appliedFps || policyStatus.maxFps} FPS`
-                      : policyStatus.reason || 'Rejected'}
-                  </div>
-                )}
               </div>
             )}
 
@@ -3234,258 +3353,260 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
               >
                 {t.scaleOriginal}
               </button>
-              <button
-                type="button"
-                className="gem-chip"
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => sessionRef.current?.requestRefresh()}
-              >
-                <RefreshCw size={12} />
-                <span>{t.refreshVideo}</span>
-              </button>
             </div>
               </>
             )}
 
             {(isPcSessionBar || menuTab === 'control') && (
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`gem-chip ${showRemoteCursor ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                title={t.remoteCursorTitle}
-                onClick={() => {
-                  const next = !showRemoteCursor;
-                  setShowRemoteCursor(next);
-                  updatePeerPrefs(target.id, { showRemoteCursor: next });
-                  sessionRef.current?.setShowRemoteCursor(next);
-                }}
-              >
-                <MousePointer2 size={12} />
-                <span>{t.remoteCursor}</span>
-              </button>
-              <button
-                type="button"
-                className={`gem-chip ${showMyCursor ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => {
-                  const next = !showMyCursor;
-                  setShowMyCursor(next);
-                  updatePeerPrefs(target.id, { showMyCursor: next });
-                  sessionRef.current?.setShowMyCursor(next);
-                }}
-              >
-                <MousePointer2 size={12} />
-                <span>{t.showMyCursor}</span>
-              </button>
-              <button
-                type="button"
-                className={`gem-chip ${viewOnly ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => {
-                  const next = !viewOnly;
-                  setViewOnly(next);
-                  updatePeerPrefs(target.id, { viewOnly: next });
-                  if (next) {
-                    if (pointerLockedRef.current) document.exitPointerLock?.();
-                    sessionRef.current?.releaseAllInputs();
-                  }
-                  sessionRef.current?.setViewOnly(next, showRemoteCursor, showMyCursor);
-                }}
-              >
-                <Eye size={12} />
-                <span>{t.viewOnlyMode}</span>
-              </button>
-              <button
-                type="button"
-                className={`gem-chip ${reverseMouseWheel ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => {
-                  const next = !reverseMouseWheel;
-                  setReverseMouseWheel(next);
-                  updatePeerPrefs(target.id, { reverseMouseWheel: next });
-                }}
-              >
-                <ArrowUpDown size={12} />
-                <span>{t.reverseMouseWheel}</span>
-              </button>
-              <button
-                type="button"
-                className={`gem-chip ${showChat && !chatMinimized ? 'is-active' : ''}`}
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => {
-                  if (showChat && chatMinimized) {
-                    setChatMinimized(false);
-                  } else {
-                    setShowChat((v) => !v);
-                    setChatMinimized(false);
-                  }
-                  setShowMenu(false);
-                }}
-              >
-                <MessageSquare size={12} />
-                <span>{unreadChat > 0 ? `${t.chat} (${unreadChat})` : t.chat}</span>
-              </button>
-              {!isPcSessionBar && (
-                <>
-                  <button
-                    type="button"
-                    className={`gem-chip ${pointerLocked && !gameModeActive ? 'is-active' : ''}`}
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => {
-                      setShowMenu(false);
-                      togglePointerLock('relative');
-                    }}
-                  >
-                    <Crosshair size={12} />
-                    <span>{t.relativeMouse}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`gem-chip ${pointerLocked && gameModeActive ? 'is-active' : ''}`}
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => {
-                      setShowMenu(false);
-                      handleOpenGameMouse();
-                    }}
-                  >
-                    <Gamepad2 size={12} />
-                    <span>{t.gameMouseMode}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`gem-chip ${blockInput ? 'is-active' : ''}`}
-                    style={{
-                      height: 28,
-                      padding: '0 10px',
-                      fontSize: 12,
-                      ...(blockInput ? { background: 'rgba(242,139,130,0.22)', color: '#f28b82' } : {}),
-                    }}
-                    onClick={() => {
-                      const next = !blockInput;
-                      setBlockInput(next);
-                      sessionRef.current?.setBlockInput(next);
-                    }}
-                  >
-                    <Ban size={12} />
-                    <span>{blockInput ? t.unblockInput : t.blockInput}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="gem-chip"
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => sessionRef.current?.sendCtrlAltDel()}
-                  >
-                    <ShieldAlert size={12} />
-                    <span>Ctrl+Alt+Del</span>
-                  </button>
-                </>
-              )}
-              {isPcSessionBar && (
-                <>
-                  <button
-                    type="button"
-                    className={`gem-chip ${showHud ? 'is-active' : ''}`}
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => setShowHud((v) => !v)}
-                  >
-                    <Activity size={12} />
-                    <span>{t.qualityMonitorHud}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`gem-chip ${muted ? 'is-active' : ''}`}
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => {
-                      sessionRef.current?.unlockAudio();
-                      setMuted((m) => {
-                        const next = !m;
-                        sessionRef.current?.setAudioMuted(next);
-                        sessionRef.current?.setHostAudioDisabled(next);
-                        return next;
-                      });
-                    }}
-                  >
-                    {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-                    <span>{muted ? t.mutedLabel : t.muteAudio}</span>
-                  </button>
-                </>
-              )}
-              <button
-                type="button"
-                className="gem-chip"
-                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                onClick={() => sessionRef.current?.requestRefresh()}
-              >
-                <RefreshCw size={12} />
-                <span>{t.refreshVideo}</span>
-              </button>
-              {!isPcSessionBar && (
-                <>
-                  <button
-                    type="button"
-                    className={`gem-chip ${showFiles ? 'is-active' : ''}`}
-                    style={{ height: 28, padding: '0 10px', fontSize: 12 }}
-                    onClick={() => {
-                      setShowFiles((v) => !v);
-                      setShowMenu(false);
-                    }}
-                  >
-                    <FolderOpen size={12} />
-                    <span>{t.pinFileTransfer}</span>
-                  </button>
-                  {peerSupportsTerminal && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div>
+                  <div className="capsule-section-label">{t.controlTogglesSection}</div>
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                     <button
                       type="button"
-                      className="gem-chip"
+                      className={`gem-chip ${showRemoteCursor ? 'is-active' : ''}`}
+                      style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                      title={t.remoteCursorTitle}
+                      onClick={() => {
+                        const next = !showRemoteCursor;
+                        setShowRemoteCursor(next);
+                        updatePeerPrefs(target.id, { showRemoteCursor: next });
+                        sessionRef.current?.setShowRemoteCursor(next);
+                      }}
+                    >
+                      <MousePointer2 size={12} />
+                      <span>{t.remoteCursor}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`gem-chip ${showMyCursor ? 'is-active' : ''}`}
                       style={{ height: 28, padding: '0 10px', fontSize: 12 }}
                       onClick={() => {
-                        onOpenTerminal(target, sessionPassword, `[${peerHostname}]`);
+                        const next = !showMyCursor;
+                        setShowMyCursor(next);
+                        updatePeerPrefs(target.id, { showMyCursor: next });
+                        sessionRef.current?.setShowMyCursor(next);
+                      }}
+                    >
+                      <MousePointer2 size={12} />
+                      <span>{t.showMyCursor}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`gem-chip ${viewOnly ? 'is-active' : ''}`}
+                      style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                      onClick={() => {
+                        const next = !viewOnly;
+                        setViewOnly(next);
+                        updatePeerPrefs(target.id, { viewOnly: next });
+                        if (next) {
+                          if (pointerLockedRef.current) document.exitPointerLock?.();
+                          sessionRef.current?.releaseAllInputs();
+                        }
+                        sessionRef.current?.setViewOnly(next, showRemoteCursor, showMyCursor);
+                      }}
+                    >
+                      <Eye size={12} />
+                      <span>{t.viewOnlyMode}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`gem-chip ${reverseMouseWheel ? 'is-active' : ''}`}
+                      style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                      onClick={() => {
+                        const next = !reverseMouseWheel;
+                        setReverseMouseWheel(next);
+                        updatePeerPrefs(target.id, { reverseMouseWheel: next });
+                      }}
+                    >
+                      <ArrowUpDown size={12} />
+                      <span>{t.reverseMouseWheel}</span>
+                    </button>
+                    {!isPcSessionBar && (
+                      <>
+                        <button
+                          type="button"
+                          className={`gem-chip ${pointerLocked && !gameModeActive ? 'is-active' : ''}`}
+                          style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                          onClick={() => {
+                            setShowMenu(false);
+                            togglePointerLock('relative');
+                          }}
+                        >
+                          <Crosshair size={12} />
+                          <span>{t.relativeMouse}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`gem-chip ${pointerLocked && gameModeActive ? 'is-active' : ''}`}
+                          style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                          onClick={() => {
+                            setShowMenu(false);
+                            handleOpenGameMouse();
+                          }}
+                        >
+                          <Gamepad2 size={12} />
+                          <span>{t.gameMouseMode}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`gem-chip ${blockInput ? 'is-active' : ''}`}
+                          style={{
+                            height: 28,
+                            padding: '0 10px',
+                            fontSize: 12,
+                            ...(blockInput ? { background: 'rgba(242,139,130,0.22)', color: '#f28b82' } : {}),
+                          }}
+                          onClick={() => {
+                            const next = !blockInput;
+                            setBlockInput(next);
+                            sessionRef.current?.setBlockInput(next);
+                          }}
+                        >
+                          <Ban size={12} />
+                          <span>{blockInput ? t.unblockInput : t.blockInput}</span>
+                        </button>
+                        {!isTouchDevice && (
+                          <button
+                            type="button"
+                            className={`gem-chip ${touchMode === 'native' ? 'is-active' : ''}`}
+                            style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                            onClick={() => {
+                              setTouchMode((m) =>
+                                m === 'native'
+                                  ? 'trackpad'
+                                  : m === 'direct' && peerSupportsMultiTouch
+                                    ? 'native'
+                                    : 'direct',
+                              );
+                            }}
+                          >
+                            <Hand size={12} />
+                            <span>
+                              {touchMode === 'native' ? t.touchNative : touchMode === 'direct' ? t.touchDirect : t.touchTrackpad}
+                            </span>
+                          </button>
+                        )}
+                      </>
+                    )}
+                    {isPcSessionBar && (
+                      <>
+                        <button
+                          type="button"
+                          className={`gem-chip ${showHud ? 'is-active' : ''}`}
+                          style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                          onClick={() => setShowHud((v) => !v)}
+                        >
+                          <Activity size={12} />
+                          <span>{t.qualityMonitorHud}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`gem-chip ${muted ? 'is-active' : ''}`}
+                          style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                          onClick={() => {
+                            sessionRef.current?.unlockAudio();
+                            setMuted((m) => {
+                              const next = !m;
+                              sessionRef.current?.setAudioMuted(next);
+                              sessionRef.current?.setHostAudioDisabled(next);
+                              return next;
+                            });
+                          }}
+                        >
+                          {muted ? <VolumeX size={12} /> : <Volume2 size={12} />}
+                          <span>{muted ? t.mutedLabel : t.muteAudio}</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                <div style={{ borderTop: '1px solid var(--md-line)', paddingTop: 8 }}>
+                  <div className="capsule-section-label">{t.controlToolsSection}</div>
+                  <div className="capsule-action-grid">
+                    <button
+                      type="button"
+                      className={`capsule-action-tile ${showChat && !chatMinimized ? 'is-active' : ''}`}
+                      onClick={() => {
+                        if (showChat && chatMinimized) {
+                          setChatMinimized(false);
+                        } else {
+                          setShowChat((v) => !v);
+                          setChatMinimized(false);
+                        }
                         setShowMenu(false);
                       }}
                     >
-                      <TerminalSquare size={12} />
-                      <span>{t.pinTerminal}</span>
+                      <MessageSquare size={13} />
+                      <span>{unreadChat > 0 ? `${t.chat} (${unreadChat})` : t.chat}</span>
                     </button>
-                  )}
-                  {!isTouchDevice && (
-                    <>
+                    {!isPcSessionBar && (
                       <button
                         type="button"
-                        className={`gem-chip ${touchMode === 'native' ? 'is-active' : ''}`}
-                        style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                        className={`capsule-action-tile ${showFiles ? 'is-active' : ''}`}
                         onClick={() => {
-                          setTouchMode((m) =>
-                            m === 'native'
-                              ? 'trackpad'
-                              : m === 'direct' && peerSupportsMultiTouch
-                                ? 'native'
-                                : 'direct',
-                          );
+                          setShowFiles((v) => !v);
+                          setShowMenu(false);
                         }}
                       >
-                        <Hand size={12} />
-                        <span>
-                          {touchMode === 'native' ? t.touchNative : touchMode === 'direct' ? t.touchDirect : t.touchTrackpad}
-                        </span>
+                        <FolderOpen size={13} />
+                        <span>{t.pinFileTransfer}</span>
                       </button>
+                    )}
+                    {!isPcSessionBar && peerSupportsTerminal && (
                       <button
                         type="button"
-                        className="gem-chip"
-                        style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                        className="capsule-action-tile"
+                        onClick={() => {
+                          onOpenTerminal(target, sessionPassword, `[${peerHostname}]`);
+                          setShowMenu(false);
+                        }}
+                      >
+                        <TerminalSquare size={13} />
+                        <span>{t.pinTerminal}</span>
+                      </button>
+                    )}
+                    {!isPcSessionBar && (
+                      <button
+                        type="button"
+                        className="capsule-action-tile"
+                        onClick={() => {
+                          sessionRef.current?.sendCtrlAltDel();
+                          setShowMenu(false);
+                        }}
+                      >
+                        <ShieldAlert size={13} />
+                        <span>Ctrl+Alt+Del</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="capsule-action-tile"
+                      onClick={() => {
+                        sessionRef.current?.requestRefresh();
+                        setShowMenu(false);
+                      }}
+                    >
+                      <RefreshCw size={13} />
+                      <span>{t.refreshVideo}</span>
+                    </button>
+                    {!isPcSessionBar && !isTouchDevice && (
+                      <button
+                        type="button"
+                        className="capsule-action-tile"
                         onClick={() => {
                           setShowMenu(false);
                           imeInputRef.current?.focus();
                         }}
                       >
-                        <Keyboard size={12} />
+                        <Keyboard size={13} />
                         <span>{t.softKeyboard}</span>
                       </button>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
+                    )}
+                  </div>
+                </div>
+              </div>
             )}
           </div>
         </div>
