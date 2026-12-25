@@ -180,10 +180,22 @@ export function isBrowserScreenShareSupported(): boolean {
   );
 }
 
+function generateRelayUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 interface ViewerConn {
   connId: string;
   transport: 'webrtc' | 'ws';
   route: ActiveRouteKind;
+  relayUuid?: string;
   ws?: WebSocket;
   pc?: RTCPeerConnection;
   dc?: RTCDataChannel;
@@ -193,6 +205,7 @@ interface ViewerConn {
   recvTotalLen: number;
   boxPrivateKey: Uint8Array;
   encryptor: SodiumEncryptor | null;
+  hashSent: boolean;
   salt: string;
   challenge: string;
   authenticated: boolean;
@@ -239,10 +252,14 @@ export class BrowserScreenShareHost {
   private pendingWebRtcBySessionKey = new Map<string, ViewerConn>();
 
   constructor(
-    private readonly serverConfig: ServerConfig,
+    private serverConfig: ServerConfig,
     private options: ShareHostOptions,
     private readonly callbacks: ShareHostCallbacks,
   ) {}
+
+  updateServerConfig(next: ServerConfig): void {
+    this.serverConfig = next;
+  }
 
   updateOptions(patch: Partial<ShareHostOptions>): void {
     const prevBitrate = this.options.bitrateKbps;
@@ -575,17 +592,24 @@ export class BrowserScreenShareHost {
         }
       }
 
-      const sent = encodeRendezvous({
-        punch_hole_sent: {
+      // Browsers cannot listen on raw TCP/UDP sockets for direct hole punching.
+      // Match native RustDesk's `use_ws()` branch (`rendezvous_mediator.rs`): immediately
+      // initiate a relay UUID + open hbbr WSS relay, then reply with `RelayResponse` (carrying
+      // both `uuid`/`relay_server`/`id` and optional `webrtc_sdp_answer`) so native clients skip
+      // the 12s TCP/UDP punch timeout and connect straight away.
+      const uuid = generateRelayUuid();
+      await this.acceptWssRelay(uuid, relayServer);
+      const reply = encodeRendezvous({
+        relay_response: {
           socket_addr: viewerAddr,
-          id: this.identity.id,
+          uuid,
           relay_server: relayServer,
-          nat_type: 1,
+          id: this.identity.id,
           version: '1.5.5',
           webrtc_sdp_answer: answerEndpoint || undefined,
         },
       });
-      this.sendOneShotSignaling(sent, 'PunchHoleSent');
+      this.sendOneShotSignaling(reply, 'RelayResponse(PunchHole)');
       return;
     }
 
@@ -613,9 +637,16 @@ export class BrowserScreenShareHost {
         rr.relay_server || this.serverConfig.relayServer || this.serverConfig.idServer,
       );
       if (!uuid) return;
-      rwcLog.info('share-host', `Received RequestRelay (relay=${relayHost})`);
+      for (const existing of this.viewers.values()) {
+        if (!existing.closed && existing.relayUuid === uuid) {
+          return;
+        }
+      }
+      rwcLog.info('share-host', `Received RequestRelay (uuid=${uuid.slice(0, 8)}…, relay=${relayHost})`);
 
-      // Reply RelayResponse via one-shot WS so hbbs forwards our signed PK without closing sigWs
+      // Open hbbr WSS relay and send pair RequestRelay BEFORE returning RelayResponse so the
+      // host is already parked on hbbr when the viewer dials hbbr.
+      await this.acceptWssRelay(uuid, relayHost);
       const reply = encodeRendezvous({
         relay_response: {
           socket_addr: viewerAddr,
@@ -626,7 +657,6 @@ export class BrowserScreenShareHost {
         },
       });
       this.sendOneShotSignaling(reply, 'RelayResponse');
-      await this.acceptWssRelay(uuid, relayHost);
     }
   }
 
@@ -653,6 +683,7 @@ export class BrowserScreenShareHost {
       recvTotalLen: 0,
       boxPrivateKey: boxKp.privateKey,
       encryptor: null,
+      hashSent: false,
       salt: generateOneTimePassword(8),
       challenge: generateOneTimePassword(12),
       authenticated: false,
@@ -764,9 +795,14 @@ export class BrowserScreenShareHost {
     }
   }
 
-  private async acceptWssRelay(uuid: string, relayHost: string): Promise<void> {
+  private async acceptWssRelay(uuid: string, relayHost: string): Promise<boolean> {
     const relayUrl = buildWsUrl(relayHost, 'relay', this.serverConfig);
+    const key = (this.serverConfig.key || '').trim();
     const boxKp = await createHostBoxKeyPair();
+    rwcLog.info(
+      'share-host',
+      `Connecting WSS relay: ${relayUrl} (uuid=${uuid.slice(0, 8)}…, hasKey=${Boolean(key)})`,
+    );
     const ws = new WebSocket(relayUrl);
     ws.binaryType = 'arraybuffer';
 
@@ -775,11 +811,13 @@ export class BrowserScreenShareHost {
       connId,
       transport: 'ws',
       route: 'wss-relay',
+      relayUuid: uuid,
       ws,
       recvChunks: [],
       recvTotalLen: 0,
       boxPrivateKey: boxKp.privateKey,
       encryptor: null,
+      hashSent: false,
       salt: generateOneTimePassword(8),
       challenge: generateOneTimePassword(12),
       authenticated: false,
@@ -793,30 +831,72 @@ export class BrowserScreenShareHost {
     };
     this.viewers.set(connId, viewer);
 
-    ws.onopen = () => {
-      if (this.stopped || viewer.closed) return;
-      const pairReq = encodeRendezvous({
-        request_relay: {
-          uuid,
-          licence_key: this.serverConfig.key || undefined,
-        },
-      });
-      ws.send(pairReq);
-      void this.sendSignedId(viewer, boxKp.publicKey, '');
-    };
+    let wsOpened = false;
+    let openedAt = 0;
+    let rxFrames = 0;
 
-    ws.onmessage = (evt) => {
-      if (viewer.closed || !(evt.data instanceof ArrayBuffer)) return;
-      this.enqueueViewerBytes(viewer, new Uint8Array(evt.data));
-    };
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(openTimer);
+          resolve(ok);
+        }
+      };
+      const openTimer = window.setTimeout(() => finish(false), 3000);
 
-    ws.onerror = () => {
-      this.closeViewer(viewer, 'WSS relay error');
-    };
+      ws.onopen = () => {
+        wsOpened = true;
+        openedAt = Date.now();
+        if (this.stopped || viewer.closed) {
+          finish(false);
+          return;
+        }
+        const pairReq = encodeRendezvous({
+          request_relay: {
+            uuid,
+            licence_key: key || undefined,
+          },
+        });
+        ws.send(pairReq);
+        rwcLog.info(
+          'share-host',
+          `WSS relay opened (${connId}); sent RequestRelay + SignedId (hasKey=${Boolean(key)})`,
+        );
+        void this.sendSignedId(viewer, boxKp.publicKey, '').finally(() => finish(true));
+      };
 
-    ws.onclose = () => {
-      this.closeViewer(viewer, 'WSS relay closed');
-    };
+      ws.onmessage = (evt) => {
+        if (viewer.closed || !(evt.data instanceof ArrayBuffer)) return;
+        rxFrames += 1;
+        this.enqueueViewerBytes(viewer, new Uint8Array(evt.data));
+      };
+
+      ws.onerror = () => {
+        finish(false);
+        this.closeViewer(viewer, `WSS relay error (url=${relayUrl})`);
+      };
+
+      ws.onclose = (ev) => {
+        finish(false);
+        const ageMs = openedAt ? Date.now() - openedAt : 0;
+        const reason = `WSS relay closed (code=${ev.code}${ev.reason ? `, reason=${ev.reason}` : ''}, opened=${wsOpened}, rxFrames=${rxFrames}, ageMs=${ageMs})`;
+        if (wsOpened && rxFrames === 0 && ageMs < 5000) {
+          rwcLog.warn(
+            'share-host',
+            `hbbr closed relay immediately after RequestRelay (hasKey=${Boolean(key)}) — check server public Key in Settings`,
+          );
+          if (!key) {
+            this.callbacks.onStatus(
+              this.hasAuthenticatedViewer() ? 'streaming' : 'ready',
+              '中继服务器拒绝了无 Key 的配对请求：请先登录账号，或在「服务器配置」中填写与 hbbs/hbbr 一致的公钥 Key。',
+            );
+          }
+        }
+        this.closeViewer(viewer, reason);
+      };
+    });
   }
 
   private async sendSignedId(
@@ -848,6 +928,18 @@ export class BrowserScreenShareHost {
   }
 
   private async handleViewerBytes(viewer: ViewerConn, raw: Uint8Array): Promise<void> {
+    // Key-less clients send an empty Message::new() (0 bytes) as the first handshake reply
+    // when no signed server PK was verified (see rustdesk client.rs secure_connection).
+    if (raw.length === 0 && !viewer.hashSent) {
+      viewer.hashSent = true;
+      this.sendViewerMessage(viewer, {
+        hash: {
+          salt: viewer.salt,
+          challenge: viewer.challenge,
+        },
+      });
+      return;
+    }
     if (raw.length <= 1) return;
     let plain = raw;
     if (viewer.transport === 'ws' && viewer.encryptor) {
@@ -879,6 +971,7 @@ export class BrowserScreenShareHost {
         }
       }
       // Send Hash auth challenge
+      viewer.hashSent = true;
       this.sendViewerMessage(viewer, {
         hash: {
           salt: viewer.salt,
@@ -890,6 +983,15 @@ export class BrowserScreenShareHost {
 
     if (msg.login_request) {
       const lr = msg.login_request;
+      if (lr.file_transfer || lr.port_forward || lr.terminal || lr.view_camera) {
+        this.sendViewerMessage(viewer, {
+          login_response: {
+            error: 'View-only browser screen share does not support this session type',
+          },
+        });
+        this.closeViewer(viewer, 'Unsupported non-desktop session type');
+        return;
+      }
       viewer.peerId = String(lr.my_id || viewer.peerId);
       viewer.peerName = String(lr.my_name || viewer.peerId || 'Viewer');
       viewer.platform = String(lr.my_platform || '');
@@ -994,8 +1096,9 @@ export class BrowserScreenShareHost {
       },
     });
 
-    // Explicitly notify the viewer that keyboard, clipboard, and file transfer are disabled (view-only)
-    for (const perm of [0, 1, 2]) {
+    // Explicitly notify the viewer that all control/transfer permissions are disabled (view-only):
+    // 0=Keyboard, 2=Clipboard, 4=File, 5=Restart, 7=BlockInput, 8=PrivacyMode
+    for (const perm of [0, 2, 4, 5, 7, 8]) {
       this.sendViewerMessage(viewer, {
         misc: {
           permission_info: {
@@ -1125,37 +1228,47 @@ export class BrowserScreenShareHost {
     const bitrate = Math.max(500_000, Math.min(30_000_000, this.options.bitrateKbps * 1000));
     const fps = Math.max(5, Math.min(60, this.options.fps));
 
+    const highRes = width * height > 2_073_600;
     const candidates: Array<{ codecKind: ShareCodecKind; config: VideoEncoderConfig }> = [];
-    const build = (kind: ShareCodecKind): VideoEncoderConfig => {
+    const buildVariants = (kind: ShareCodecKind): VideoEncoderConfig[] => {
       if (kind === 'av1') {
-        return {
-          codec: 'av01.0.04M.08',
+        const codecs = highRes ? ['av01.0.12M.08', 'av01.0.08M.08', 'av01.0.04M.08'] : ['av01.0.08M.08', 'av01.0.04M.08'];
+        return codecs.map((codec) => ({
+          codec,
           width,
           height,
           bitrate,
           framerate: fps,
           latencyMode: 'realtime',
-        };
+        }));
       }
       if (kind === 'vp9') {
-        return {
-          codec: 'vp09.00.10.08',
+        const codecs = highRes ? ['vp09.00.50.08', 'vp09.00.40.08', 'vp09.00.10.08'] : ['vp09.00.40.08', 'vp09.00.10.08'];
+        return codecs.map((codec) => ({
+          codec,
           width,
           height,
           bitrate,
           framerate: fps,
           latencyMode: 'realtime',
-        };
+        }));
       }
-      return {
-        codec: 'avc1.42002a',
-        width,
-        height,
-        bitrate,
-        framerate: fps,
-        latencyMode: 'realtime',
-        avc: { format: 'annexb' },
-      } as VideoEncoderConfig;
+      // H.264 Level 5.1 (0x33) supports 2560x1440 / 4K, Level 4.2 (0x2a) covers up to 1080p60
+      const codecs = highRes
+        ? ['avc1.420033', 'avc1.640033', 'avc1.42002a']
+        : ['avc1.42002a', 'avc1.64002a'];
+      return codecs.map(
+        (codec) =>
+          ({
+            codec,
+            width,
+            height,
+            bitrate,
+            framerate: fps,
+            latencyMode: 'realtime',
+            avc: { format: 'annexb' },
+          }) as VideoEncoderConfig,
+      );
     };
 
     const order: ShareCodecKind[] =
@@ -1166,7 +1279,9 @@ export class BrowserScreenShareHost {
           : ['h264', 'vp9'];
 
     for (const kind of order) {
-      candidates.push({ codecKind: kind, config: build(kind) });
+      for (const config of buildVariants(kind)) {
+        candidates.push({ codecKind: kind, config });
+      }
     }
 
     for (const cand of candidates) {

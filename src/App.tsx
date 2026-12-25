@@ -669,6 +669,7 @@ export const App: React.FC = () => {
               displayName={clientDisplayName}
               visible={activeTab === 'share'}
               onActiveChange={setShareActive}
+              onOpenServerConfig={() => setShowServerCfg(true)}
             />
           )}
 
@@ -716,16 +717,6 @@ export const App: React.FC = () => {
               }}
               serverConfig={serverConfig}
               onOpenServerConfig={() => setShowServerCfg(true)}
-            />
-          )}
-
-          {(activeTab === 'share' || shareActive) && (
-            <ScreenShareView
-              t={t}
-              serverConfig={serverConfig}
-              displayName={clientDisplayName}
-              visible={activeTab === 'share'}
-              onActiveChange={setShareActive}
             />
           )}
         </main>

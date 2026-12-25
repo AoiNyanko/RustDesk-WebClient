@@ -32,6 +32,7 @@ interface ScreenShareViewProps {
   displayName: string;
   visible: boolean;
   onActiveChange?: (active: boolean) => void;
+  onOpenServerConfig?: () => void;
 }
 
 export const ScreenShareView: React.FC<ScreenShareViewProps> = ({
@@ -40,6 +41,7 @@ export const ScreenShareView: React.FC<ScreenShareViewProps> = ({
   displayName,
   visible,
   onActiveChange,
+  onOpenServerConfig,
 }) => {
   const supported = isBrowserScreenShareSupported();
   const hostRef = useRef<BrowserScreenShareHost | null>(null);
@@ -71,6 +73,10 @@ export const ScreenShareView: React.FC<ScreenShareViewProps> = ({
   useEffect(() => {
     onActiveChange?.(isActive);
   }, [isActive, onActiveChange]);
+
+  useEffect(() => {
+    hostRef.current?.updateServerConfig(serverConfig);
+  }, [serverConfig]);
 
   useEffect(() => {
     hostRef.current?.updateOptions({
@@ -119,7 +125,11 @@ export const ScreenShareView: React.FC<ScreenShareViewProps> = ({
       {
         onStatus: (next, detail) => {
           setStatus(next);
-          if (next === 'error' && detail) setErrorText(detail);
+          if (detail) {
+            setErrorText(detail);
+          } else if (next === 'streaming') {
+            setErrorText(null);
+          }
         },
         onViewersChange: setViewers,
         onIncomingRequest: setIncomingReq,
@@ -226,6 +236,38 @@ export const ScreenShareView: React.FC<ScreenShareViewProps> = ({
           }}
         >
           {t.shareUnsupported}
+        </div>
+      )}
+
+      {!serverConfig.key?.trim() && (
+        <div
+          className="peer-card"
+          style={{
+            borderColor: 'rgba(253, 214, 99, 0.45)',
+            background: 'rgba(253, 214, 99, 0.08)',
+            marginBottom: 16,
+            fontSize: 13,
+            color: '#fdd663',
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <span>
+            未检测到服务器公钥 Key：若自建 hbbs/hbbr 启用了 Key 鉴权，中继配对将被拒绝。请先登录账号，或在服务器设置中填入 Key。
+          </span>
+          {onOpenServerConfig && (
+            <button
+              type="button"
+              className="btn-tonal"
+              style={{ height: 30, padding: '0 12px', fontSize: 12 }}
+              onClick={onOpenServerConfig}
+            >
+              {t.serverSettings}
+            </button>
+          )}
         </div>
       )}
 

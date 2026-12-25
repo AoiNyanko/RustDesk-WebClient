@@ -161,6 +161,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const imeInputRef = useRef<HTMLInputElement | null>(null);
+  const imeComposingRef = useRef(false);
   const sessionRef = useRef<RustDeskWebSession | null>(null);
 
   const [statusText, setStatusText] = useState(t.connecting);
@@ -1210,6 +1211,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!connected || viewOnly) return;
+    if (e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) return;
     e.preventDefault();
     // Ignore OS key-repeat floods on held modifier keys (Ctrl/Shift/Alt/Meta) so long-press + mouse click stays clean
     if (
@@ -1224,6 +1226,7 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
 
   const handleKeyUp = (e: React.KeyboardEvent<HTMLCanvasElement>) => {
     if (!connected || viewOnly) return;
+    if (e.nativeEvent.isComposing || e.key === 'Process' || e.keyCode === 229) return;
     e.preventDefault();
     const mapped = mapBrowserKeyEvent(e);
     if (mapped) sessionRef.current?.sendKeyPayload(mapped, false);
@@ -3694,16 +3697,28 @@ export const RemoteSessionView: React.FC<RemoteSessionViewProps> = ({
           bottom: 0,
           left: 0,
         }}
+        onCompositionStart={() => {
+          imeComposingRef.current = true;
+        }}
         onCompositionEnd={(e) => {
+          imeComposingRef.current = false;
           const text = e.currentTarget.value;
-          if (text) sessionRef.current?.typeUnicodeText(text);
           e.currentTarget.value = '';
+          if (text) sessionRef.current?.typeUnicodeText(text);
         }}
         onInput={(e) => {
           const native = e.nativeEvent as InputEvent;
-          if (!native.isComposing && e.currentTarget.value) {
-            sessionRef.current?.typeUnicodeText(e.currentTarget.value);
-            e.currentTarget.value = '';
+          if (
+            imeComposingRef.current ||
+            native.isComposing ||
+            native.inputType === 'insertCompositionText'
+          ) {
+            return;
+          }
+          const text = e.currentTarget.value;
+          e.currentTarget.value = '';
+          if (text) {
+            sessionRef.current?.typeUnicodeText(text);
           }
         }}
       />

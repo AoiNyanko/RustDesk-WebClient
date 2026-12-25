@@ -2063,6 +2063,20 @@ export class RustDeskWebSession {
 
   sendKeyPayload(payload: RustDeskKeyPayload, down: boolean): void {
     if (!this.authenticated) return;
+    // RustDesk host `process_unicode` ignores `down` and calls `en.key_sequence` on EVERY
+    // `KeyEvent::Unicode` packet. Emit a single stateless press on key-down only, and never
+    // track Unicode events in `heldKeys` (which would re-emit them on blur/disconnect).
+    if (payload.unicode !== undefined) {
+      if (!down) return;
+      this.sendSessionMessage({
+        key_event: {
+          down: true,
+          press: true,
+          ...payload,
+        },
+      });
+      return;
+    }
     const id = keyPayloadId(payload);
     if (down) {
       this.heldKeys.set(id, payload);
@@ -2137,19 +2151,25 @@ export class RustDeskWebSession {
   }
 
   typeUnicodeText(text: string): void {
-    if (!this.authenticated) return;
-    for (const ch of text) {
-      const cp = ch.codePointAt(0);
-      if (cp === undefined) continue;
-      if (cp === 0x0a) {
+    if (!this.authenticated || !text) return;
+    // Send line segments via `KeyEvent.seq` (single atomic sequence per line) instead of
+    // per-character `unicode` down+up pairs: RustDesk's host `process_unicode` ignores `down`
+    // and would otherwise emit every CJK/IME character twice (`先生` -> `先先生生`).
+    const lines = text.replace(/\r\n/g, '\n').split('\n');
+    for (let i = 0; i < lines.length; i++) {
+      const seg = lines[i];
+      if (seg) {
+        this.sendSessionMessage({
+          key_event: {
+            down: true,
+            press: true,
+            seq: seg,
+          },
+        });
+      }
+      if (i < lines.length - 1) {
         this.sendKeyPayload({ control_key: 27 }, true);
         this.sendKeyPayload({ control_key: 27 }, false);
-      } else if (cp >= 0x20 && cp <= 0x7e) {
-        this.sendKeyPayload({ chr: cp }, true);
-        this.sendKeyPayload({ chr: cp }, false);
-      } else {
-        this.sendKeyPayload({ unicode: cp }, true);
-        this.sendKeyPayload({ unicode: cp }, false);
       }
     }
   }

@@ -117,6 +117,7 @@ export function buildWsUrl(
 
 export const RESERVED_HASH_ROUTES = new Set([
   'connect',
+  'share',
   'online',
   'addressbook',
   'history',
